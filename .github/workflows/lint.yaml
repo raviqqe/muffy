@@ -28,6 +28,7 @@ jobs:
         with:
           submodules: true
       - uses: $/.github/actions/setup
+      # TODO Remove this job when Cargo checks unused dependencies of all workspace members.
       - run: for manifest in */Cargo.toml; do cargo check --all-features --manifest-path $manifest; done
   spell_check:
     runs-on: ubuntu-latest
