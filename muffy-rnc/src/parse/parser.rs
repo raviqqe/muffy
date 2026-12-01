@@ -349,7 +349,7 @@ fn annotation_element(input: &mut &str) -> ParserResult<AnnotationElement> {
         name,
         bracketed((
             repeat(0.., annotation_attribute),
-            repeat(0.., alt((annotation_element.value(()), literal.value(())))),
+            repeat(0.., alt((annotation_element.void(), literal.void()))),
         )),
     )
         .map(|(name, (attributes, ()))| AnnotationElement { name, attributes })
@@ -379,9 +379,7 @@ fn annotated<'a, T>(
 }
 
 fn follow_annotation(input: &mut &str) -> ParserResult<()> {
-    (symbol(">>"), annotation_element)
-        .value(())
-        .parse_next(input)
+    (symbol(">>"), annotation_element).void().parse_next(input)
 }
 
 fn name(input: &mut &str) -> ParserResult<Name> {
@@ -411,9 +409,7 @@ fn raw_identifier(input: &mut &str) -> ParserResult<Identifier> {
 }
 
 fn literal(input: &mut &str) -> ParserResult<String> {
-    separated(1.., literal_segment, symbol("~"))
-        .map(|segments: Vec<_>| segments.join(""))
-        .parse_next(input)
+    separated(1.., literal_segment, symbol("~")).parse_next(input)
 }
 
 fn literal_segment(input: &mut &str) -> ParserResult<String> {
@@ -432,11 +428,7 @@ fn quoted<'a>(delimiter: char, not: &'static str) -> impl Parser<&'a str, String
                 "\\".map(Cow::Borrowed),
                 take_till(1.., |character| not.contains(character)).map(Cow::Borrowed),
             )),
-        )
-        .fold(String::new, |mut string, piece| {
-            string.push_str(&piece);
-            string
-        }),
+        ),
         delimiter,
     )
 }
@@ -444,9 +436,7 @@ fn quoted<'a>(delimiter: char, not: &'static str) -> impl Parser<&'a str, String
 fn keyword<'a>(keyword: &'static str) -> impl Parser<&'a str, &'a str, ParserError> {
     blanked(terminated(
         keyword,
-        not(one_of(|character| {
-            is_identifier_char(character) || character == IDENTIFIER_COMPONENT_SEPARATOR
-        })),
+        not(one_of((is_identifier_char, IDENTIFIER_COMPONENT_SEPARATOR))),
     ))
 }
 
@@ -479,12 +469,12 @@ fn blanked<'a, T>(
 }
 
 fn blank(input: &mut &str) -> ParserResult<()> {
-    repeat(0.., alt((multispace1.value(()), comment))).parse_next(input)
+    repeat(0.., alt((multispace1.void(), comment))).parse_next(input)
 }
 
 fn comment(input: &mut &str) -> ParserResult<()> {
     (preceded("#", take_till(0.., '\n')), opt('\n'))
-        .value(())
+        .void()
         .parse_next(input)
 }
 
@@ -2225,6 +2215,11 @@ mod tests {
         use pretty_assertions::assert_eq;
 
         #[test]
+        fn parse_no_parameters() {
+            assert_eq!(parameters.parse_peek("{ }"), Ok(("", vec![])));
+        }
+
+        #[test]
         fn parse_parameters() {
             assert_eq!(
                 parameters.parse_peek("{ minLength = \"1\" }"),
@@ -2242,11 +2237,6 @@ mod tests {
                     }]
                 ))
             );
-        }
-
-        #[test]
-        fn parse_no_parameters() {
-            assert_eq!(parameters.parse_peek("{ }"), Ok(("", vec![])));
         }
 
         #[test]

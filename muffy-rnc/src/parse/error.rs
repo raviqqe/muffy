@@ -2,6 +2,7 @@ use core::{
     error::Error,
     fmt::{self, Display, Formatter},
 };
+use winnow::error::ContextError;
 
 /// A parse error.
 #[derive(Debug, PartialEq, Eq)]
@@ -17,8 +18,8 @@ impl Display for ParseError {
 
 impl Error for ParseError {}
 
-impl<'a> From<winnow::error::ParseError<&'a str, winnow::error::ContextError>> for ParseError {
-    fn from(error: winnow::error::ParseError<&'a str, winnow::error::ContextError>) -> Self {
+impl<'a> From<winnow::error::ParseError<&'a str, ContextError>> for ParseError {
+    fn from(error: winnow::error::ParseError<&'a str, ContextError>) -> Self {
         Self {
             message: error.to_string(),
         }
