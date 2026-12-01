@@ -21,6 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - run: cargo fmt -- --check
+  unused_dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+      - uses: $/.github/actions/setup
+      - run: for manifest in */Cargo.toml; do cargo check --all-features --manifest-path $manifest; done
   spell_check:
     runs-on: ubuntu-latest
     steps:
@@ -39,6 +47,7 @@ jobs:
     needs:
       - clippy
       - format
+      - unused_dependencies
       - spell_check
       - readme
     if: always()
