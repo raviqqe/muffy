@@ -2280,6 +2280,90 @@ mod tests {
                 ))
             );
         }
+
+        #[test]
+        fn parse_no_parameters() {
+            assert_eq!(parameters("{ }"), Ok(("", vec![])));
+        }
+
+        #[test]
+        fn parse_parameters_separated_by_blanks() {
+            assert_eq!(
+                parameters("{ minLength = \"1\" maxLength = \"2\" }"),
+                Ok((
+                    "",
+                    vec![
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "minLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "1".into(),
+                        },
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "maxLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "2".into(),
+                        },
+                    ]
+                ))
+            );
+        }
+
+        #[test]
+        fn parse_parameters_separated_by_commas() {
+            assert_eq!(
+                parameters("{ minLength = \"1\", maxLength = \"2\" }"),
+                Ok((
+                    "",
+                    vec![
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "minLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "1".into(),
+                        },
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "maxLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "2".into(),
+                        },
+                    ]
+                ))
+            );
+        }
+
+        #[test]
+        fn fail_on_leading_comma() {
+            assert!(parameters("{ , minLength = \"1\" }").is_err());
+        }
+
+        #[test]
+        fn fail_on_trailing_comma() {
+            assert!(parameters("{ minLength = \"1\", }").is_err());
+        }
+
+        #[test]
+        fn fail_on_consecutive_commas() {
+            assert!(parameters("{ minLength = \"1\",, maxLength = \"2\" }").is_err());
+        }
     }
 
     mod datatype_name {
