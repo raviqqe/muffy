@@ -8,325 +8,292 @@ use crate::{
     },
 };
 use alloc::borrow::Cow;
-use nom::{
-    IResult, Parser,
-    branch::alt,
-    bytes::complete::{is_not, tag, take_till},
-    character::complete::{alpha1, char, hex_digit1, multispace1, satisfy},
-    combinator::{map, map_opt, not, opt, peek, recognize, success, value, verify},
-    error::Error,
-    multi::{fold_many0, many0, many1, separated_list0, separated_list1},
-    sequence::{delimited, preceded, terminated},
+use winnow::{
+    Parser,
+    ascii::{alpha1, hex_digit1, multispace1},
+    combinator::{alt, delimited, empty, not, opt, preceded, repeat, separated, terminated},
+    error::ContextError,
+    token::{one_of, take_till, take_while},
 };
 
-type ParserError<'input> = Error<&'input str>;
+type ParserError = ContextError;
 
-type ParserResult<'input, Output> = IResult<&'input str, Output, ParserError<'input>>;
+type ParserResult<Output> = Result<Output, ParserError>;
 
 const IDENTIFIER_COMPONENT_SEPARATOR: char = '.';
 
-pub fn schema(input: &str) -> ParserResult<'_, Schema> {
-    map(
-        blanked((
-            many0(declaration),
-            alt((
-                map(many1(grammar_content), |contents| {
-                    SchemaBody::Grammar(Grammar { contents })
-                }),
-                map(pattern, SchemaBody::Pattern),
-                success(SchemaBody::Grammar(Grammar { contents: vec![] })),
-            )),
+pub fn schema(input: &mut &str) -> ParserResult<Schema> {
+    blanked((
+        repeat(0.., declaration),
+        alt((
+            repeat(1.., grammar_content).map(|contents| SchemaBody::Grammar(Grammar { contents })),
+            pattern.map(SchemaBody::Pattern),
+            empty.value(SchemaBody::Grammar(Grammar { contents: vec![] })),
         )),
-        |(declarations, body)| Schema { declarations, body },
-    )
-    .parse(input)
+    ))
+    .map(|(declarations, body)| Schema { declarations, body })
+    .parse_next(input)
 }
 
-fn declaration(input: &str) -> ParserResult<'_, Declaration> {
+fn declaration(input: &mut &str) -> ParserResult<Declaration> {
     blanked(alt((
-        map(namespace_declaration, Declaration::Namespace),
-        map(default_namespace_declaration, Declaration::DefaultNamespace),
-        map(datatypes_declaration, Declaration::Datatypes),
+        namespace_declaration.map(Declaration::Namespace),
+        default_namespace_declaration.map(Declaration::DefaultNamespace),
+        datatypes_declaration.map(Declaration::Datatypes),
     )))
-    .parse(input)
+    .parse_next(input)
 }
 
-fn namespace_declaration(input: &str) -> ParserResult<'_, NamespaceDeclaration> {
-    map(
-        (keyword("namespace"), identifier, symbol("="), literal),
-        |(_, prefix, _, uri)| NamespaceDeclaration { prefix, uri },
+fn namespace_declaration(input: &mut &str) -> ParserResult<NamespaceDeclaration> {
+    (keyword("namespace"), identifier, symbol("="), literal)
+        .map(|(_, prefix, _, uri)| NamespaceDeclaration { prefix, uri })
+        .parse_next(input)
+}
+
+fn default_namespace_declaration(input: &mut &str) -> ParserResult<DefaultNamespaceDeclaration> {
+    (
+        keyword("default"),
+        keyword("namespace"),
+        opt(identifier),
+        symbol("="),
+        literal,
     )
-    .parse(input)
+        .map(|(_, _, prefix, _, uri)| DefaultNamespaceDeclaration { prefix, uri })
+        .parse_next(input)
 }
 
-fn default_namespace_declaration(input: &str) -> ParserResult<'_, DefaultNamespaceDeclaration> {
-    map(
-        (
-            keyword("default"),
-            keyword("namespace"),
-            opt(identifier),
-            symbol("="),
-            literal,
-        ),
-        |(_, _, prefix, _, uri)| DefaultNamespaceDeclaration { prefix, uri },
-    )
-    .parse(input)
+fn datatypes_declaration(input: &mut &str) -> ParserResult<DatatypesDeclaration> {
+    (keyword("datatypes"), opt(identifier), symbol("="), literal)
+        .map(|(_, prefix, _, uri)| DatatypesDeclaration { prefix, uri })
+        .parse_next(input)
 }
 
-fn datatypes_declaration(input: &str) -> ParserResult<'_, DatatypesDeclaration> {
-    map(
-        (keyword("datatypes"), opt(identifier), symbol("="), literal),
-        |(_, prefix, _, uri)| DatatypesDeclaration { prefix, uri },
-    )
-    .parse(input)
+fn grammar(input: &mut &str) -> ParserResult<Grammar> {
+    repeat(0.., grammar_content)
+        .map(|items| Grammar { contents: items })
+        .parse_next(input)
 }
 
-fn grammar(input: &str) -> ParserResult<'_, Grammar> {
-    map(many0(grammar_content), |items| Grammar { contents: items }).parse(input)
-}
-
-fn grammar_content(input: &str) -> ParserResult<'_, GrammarContent> {
+fn grammar_content(input: &mut &str) -> ParserResult<GrammarContent> {
     annotated(alt((
-        map(annotation_element, GrammarContent::Annotation),
-        map(start, GrammarContent::Start),
-        map(definition, GrammarContent::Definition),
-        map(div(grammar), GrammarContent::Div),
+        annotation_element.map(GrammarContent::Annotation),
+        start.map(GrammarContent::Start),
+        definition.map(GrammarContent::Definition),
+        div(grammar).map(GrammarContent::Div),
         include,
     )))
-    .parse(input)
+    .parse_next(input)
 }
 
-fn include_content(input: &str) -> ParserResult<'_, IncludeContent> {
+fn include_content(input: &mut &str) -> ParserResult<IncludeContent> {
     annotated(alt((
-        map(annotation_element, IncludeContent::Annotation),
-        map(start, IncludeContent::Start),
-        map(definition, IncludeContent::Definition),
-        map(div(many0(include_content)), IncludeContent::Div),
+        annotation_element.map(IncludeContent::Annotation),
+        start.map(IncludeContent::Start),
+        definition.map(IncludeContent::Definition),
+        div(repeat(0.., include_content)).map(IncludeContent::Div),
     )))
-    .parse(input)
+    .parse_next(input)
 }
 
-fn start(input: &str) -> ParserResult<'_, Start> {
-    map(
-        (keyword("start"), assignment_operator, pattern),
-        |(_, combine, pattern)| Start { combine, pattern },
-    )
-    .parse(input)
+fn start(input: &mut &str) -> ParserResult<Start> {
+    (keyword("start"), assignment_operator, pattern)
+        .map(|(_, combine, pattern)| Start { combine, pattern })
+        .parse_next(input)
 }
 
-fn definition(input: &str) -> ParserResult<'_, Definition> {
-    map(
-        (identifier, assignment_operator, pattern),
-        |(name, combine, pattern)| Definition {
+fn definition(input: &mut &str) -> ParserResult<Definition> {
+    (identifier, assignment_operator, pattern)
+        .map(|(name, combine, pattern)| Definition {
             name,
             combine,
             pattern,
-        },
-    )
-    .parse(input)
+        })
+        .parse_next(input)
 }
 
 fn div<'a, T>(
-    contents: impl Parser<&'a str, Output = T, Error = ParserError<'a>>,
-) -> impl Parser<&'a str, Output = T, Error = ParserError<'a>> {
+    contents: impl Parser<&'a str, T, ParserError>,
+) -> impl Parser<&'a str, T, ParserError> {
     preceded(keyword("div"), braced(contents))
 }
 
-fn include(input: &str) -> ParserResult<'_, GrammarContent> {
-    map(
-        (
-            keyword("include"),
-            literal,
-            opt(inherit),
-            opt(braced(many0(include_content))),
-        ),
-        |(_, uri, inherit, contents)| {
+fn include(input: &mut &str) -> ParserResult<GrammarContent> {
+    (
+        keyword("include"),
+        literal,
+        opt(inherit),
+        opt(braced(repeat(0.., include_content))),
+    )
+        .map(|(_, uri, inherit, contents)| {
             GrammarContent::Include(Include {
                 uri,
                 inherit,
                 contents: contents.unwrap_or_default(),
             })
-        },
-    )
-    .parse(input)
+        })
+        .parse_next(input)
 }
 
-fn inherit(input: &str) -> ParserResult<'_, Inherit> {
-    map(
-        preceded((keyword("inherit"), symbol("=")), identifier),
-        |prefix| Inherit { prefix },
-    )
-    .parse(input)
+fn inherit(input: &mut &str) -> ParserResult<Inherit> {
+    preceded((keyword("inherit"), symbol("=")), identifier)
+        .map(|prefix| Inherit { prefix })
+        .parse_next(input)
 }
 
-fn assignment_operator(input: &str) -> ParserResult<'_, Option<Combine>> {
+fn assignment_operator(input: &mut &str) -> ParserResult<Option<Combine>> {
     alt((
-        value(Some(Combine::Choice), symbol("|=")),
-        value(Some(Combine::Interleave), symbol("&=")),
-        value(None, symbol("=")),
+        symbol("|=").value(Some(Combine::Choice)),
+        symbol("&=").value(Some(Combine::Interleave)),
+        symbol("=").value(None),
     ))
-    .parse(input)
+    .parse_next(input)
 }
 
-fn pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(
-        separated_list1(symbol("|"), interleave_pattern),
-        |patterns| fold_patterns(patterns, Pattern::Choice),
+fn pattern(input: &mut &str) -> ParserResult<Pattern> {
+    separated(1.., interleave_pattern, symbol("|"))
+        .map(|patterns| fold_patterns(patterns, Pattern::Choice))
+        .parse_next(input)
+}
+
+fn interleave_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    separated(1.., group_pattern, symbol("&"))
+        .map(|patterns| fold_patterns(patterns, Pattern::Interleave))
+        .parse_next(input)
+}
+
+fn group_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    separated(1.., quantified_pattern, symbol(","))
+        .map(|patterns| fold_patterns(patterns, Pattern::Group))
+        .parse_next(input)
+}
+
+fn quantified_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    (
+        primary_pattern,
+        repeat(0.., follow_annotation),
+        opt(alt((
+            symbol("?").value("?"),
+            symbol("*").value("*"),
+            symbol("+").value("+"),
+        ))),
     )
-    .parse(input)
-}
-
-fn interleave_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(separated_list1(symbol("&"), group_pattern), |patterns| {
-        fold_patterns(patterns, Pattern::Interleave)
-    })
-    .parse(input)
-}
-
-fn group_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(
-        separated_list1(symbol(","), quantified_pattern),
-        |patterns| fold_patterns(patterns, Pattern::Group),
-    )
-    .parse(input)
-}
-
-fn quantified_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(
-        (
-            primary_pattern,
-            many0(follow_annotation),
-            opt(alt((
-                value("?", symbol("?")),
-                value("*", symbol("*")),
-                value("+", symbol("+")),
-            ))),
-        ),
-        |(pattern, _, quantifier)| match quantifier {
+        .map(|(pattern, (), quantifier)| match quantifier {
             Some("?") => Pattern::Optional(pattern.into()),
             Some("*") => Pattern::Many0(pattern.into()),
             Some("+") => Pattern::Many1(pattern.into()),
             // TODO Prevent an invalid quantifier.
             Some(_) | None => pattern,
-        },
-    )
-    .parse(input)
+        })
+        .parse_next(input)
 }
 
-fn primary_pattern(input: &str) -> ParserResult<'_, Pattern> {
+fn primary_pattern(input: &mut &str) -> ParserResult<Pattern> {
     annotated(alt((
-        element_pattern,
-        attribute_pattern,
-        list_pattern,
-        grammar_pattern,
-        external_pattern,
-        text_pattern,
-        empty_pattern,
-        not_allowed_pattern,
+        alt((
+            element_pattern,
+            attribute_pattern,
+            list_pattern,
+            grammar_pattern,
+            external_pattern,
+            text_pattern,
+            empty_pattern,
+            not_allowed_pattern,
+        )),
         value_pattern,
         data_pattern,
         name_pattern,
         parenthesized(pattern),
     )))
-    .parse(input)
+    .parse_next(input)
 }
 
-fn element_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(
-        (keyword("element"), name_class, braced(pattern)),
-        |(_, name_class, pattern)| Pattern::Element {
+fn element_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    (keyword("element"), name_class, braced(pattern))
+        .map(|(_, name_class, pattern)| Pattern::Element {
             name_class,
             pattern: pattern.into(),
-        },
-    )
-    .parse(input)
+        })
+        .parse_next(input)
 }
 
-fn attribute_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(
-        (keyword("attribute"), name_class, braced(pattern)),
-        |(_, name_class, pattern)| Pattern::Attribute {
+fn attribute_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    (keyword("attribute"), name_class, braced(pattern))
+        .map(|(_, name_class, pattern)| Pattern::Attribute {
             name_class,
             pattern: pattern.into(),
-        },
+        })
+        .parse_next(input)
+}
+
+fn list_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    preceded(keyword("list"), braced(pattern))
+        .map(|pattern| Pattern::List(pattern.into()))
+        .parse_next(input)
+}
+
+fn grammar_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    preceded(keyword("grammar"), braced(grammar))
+        .map(Pattern::Grammar)
+        .parse_next(input)
+}
+
+fn external_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    preceded(keyword("external"), literal)
+        .map(Pattern::External)
+        .parse_next(input)
+}
+
+fn text_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    keyword("text").value(Pattern::Text).parse_next(input)
+}
+
+fn empty_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    keyword("empty").value(Pattern::Empty).parse_next(input)
+}
+
+fn not_allowed_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    keyword("notAllowed")
+        .value(Pattern::NotAllowed)
+        .parse_next(input)
+}
+
+fn name_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    name.map(Pattern::Name).parse_next(input)
+}
+
+fn data_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    (
+        datatype_name,
+        opt(parameters),
+        opt(preceded(symbol("-"), pattern)),
     )
-    .parse(input)
-}
-
-fn list_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(preceded(keyword("list"), braced(pattern)), |pattern| {
-        Pattern::List(pattern.into())
-    })
-    .parse(input)
-}
-
-fn grammar_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(
-        preceded(keyword("grammar"), braced(grammar)),
-        Pattern::Grammar,
-    )
-    .parse(input)
-}
-
-fn external_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(preceded(keyword("external"), literal), Pattern::External).parse(input)
-}
-
-fn text_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    value(Pattern::Text, keyword("text")).parse(input)
-}
-
-fn empty_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    value(Pattern::Empty, keyword("empty")).parse(input)
-}
-
-fn not_allowed_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    value(Pattern::NotAllowed, keyword("notAllowed")).parse(input)
-}
-
-fn name_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(name, Pattern::Name).parse(input)
-}
-
-fn data_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map(
-        (
-            datatype_name,
-            opt(parameters),
-            opt(preceded(symbol("-"), pattern)),
-        ),
-        |(name, parameters, except_pattern)| Pattern::Data {
+        .map(|(name, parameters, except_pattern)| Pattern::Data {
             name,
             parameters: parameters.unwrap_or_default(),
             except: except_pattern.map(Box::new),
-        },
-    )
-    .parse(input)
+        })
+        .parse_next(input)
 }
 
-fn value_pattern(input: &str) -> ParserResult<'_, Pattern> {
-    map((opt(datatype_name), literal), |(name, value)| {
-        Pattern::Value { name, value }
-    })
-    .parse(input)
+fn value_pattern(input: &mut &str) -> ParserResult<Pattern> {
+    (opt(datatype_name), literal)
+        .map(|(name, value)| Pattern::Value { name, value })
+        .parse_next(input)
 }
 
-fn datatype_name(input: &str) -> ParserResult<'_, DatatypeName> {
+fn datatype_name(input: &mut &str) -> ParserResult<DatatypeName> {
     alt((
-        value(DatatypeName::String, keyword("string")),
-        value(DatatypeName::Token, keyword("token")),
-        map(
-            verify(name, |name| name.prefix.is_some()),
-            DatatypeName::Name,
-        ),
+        keyword("string").value(DatatypeName::String),
+        keyword("token").value(DatatypeName::Token),
+        name.verify(|name| name.prefix.is_some())
+            .map(DatatypeName::Name),
     ))
-    .parse(input)
+    .parse_next(input)
 }
 
-fn name_class(input: &str) -> ParserResult<'_, NameClass> {
-    map(
-        separated_list1(symbol("|"), name_class_choice),
-        |mut classes| {
+fn name_class(input: &mut &str) -> ParserResult<NameClass> {
+    separated(1.., name_class_choice, symbol("|"))
+        .map(|mut classes: Vec<_>| {
             if classes.len() == 1
                 && let Some(class) = classes.pop()
             {
@@ -334,214 +301,189 @@ fn name_class(input: &str) -> ParserResult<'_, NameClass> {
             } else {
                 NameClass::Choice(classes)
             }
-        },
-    )
-    .parse(input)
+        })
+        .parse_next(input)
 }
 
-fn name_class_choice(input: &str) -> ParserResult<'_, NameClass> {
-    map(
-        (
-            primary_name_class,
-            opt(preceded(symbol("-"), primary_name_class)),
-        ),
-        |(base, except)| match except {
+fn name_class_choice(input: &mut &str) -> ParserResult<NameClass> {
+    (
+        primary_name_class,
+        opt(preceded(symbol("-"), primary_name_class)),
+    )
+        .map(|(base, except)| match except {
             Some(except) => NameClass::Except {
                 base: Box::new(base),
                 except: Box::new(except),
             },
             None => base,
-        },
-    )
-    .parse(input)
+        })
+        .parse_next(input)
 }
 
-fn primary_name_class(input: &str) -> ParserResult<'_, NameClass> {
+fn primary_name_class(input: &mut &str) -> ParserResult<NameClass> {
     blanked(alt((
-        value(NameClass::Any, tag("*")),
-        map((raw_identifier, char(':'), char('*')), |(prefix, _, _)| {
-            NameClass::Namespace(Some(prefix))
-        }),
-        map(name, NameClass::Name),
+        "*".value(NameClass::Any),
+        (raw_identifier, ':', '*').map(|(prefix, _, _)| NameClass::Namespace(Some(prefix))),
+        name.map(NameClass::Name),
         parenthesized(name_class),
     )))
-    .parse(input)
+    .parse_next(input)
 }
 
-fn parameters(input: &str) -> ParserResult<'_, Vec<Parameter>> {
-    braced(separated_list0(opt(symbol(",")), parameter)).parse(input)
+fn parameters(input: &mut &str) -> ParserResult<Vec<Parameter>> {
+    braced(preceded(
+        not(symbol(",")),
+        repeat(0.., preceded(opt(symbol(",")), parameter)),
+    ))
+    .parse_next(input)
 }
 
-fn parameter(input: &str) -> ParserResult<'_, Parameter> {
-    map((name, symbol("="), literal), |(name, _, value)| Parameter {
+fn parameter(input: &mut &str) -> ParserResult<Parameter> {
+    (name, symbol("="), literal)
+        .map(|(name, _, value)| Parameter { name, value })
+        .parse_next(input)
+}
+
+fn annotation_element(input: &mut &str) -> ParserResult<AnnotationElement> {
+    (
         name,
-        value,
-    })
-    .parse(input)
-}
-
-fn annotation_element(input: &str) -> ParserResult<'_, AnnotationElement> {
-    map(
-        (
-            name,
-            bracketed((
-                many0(annotation_attribute),
-                many0(alt((value((), annotation_element), value((), literal)))),
-            )),
-        ),
-        |(name, (attributes, _))| AnnotationElement { name, attributes },
+        bracketed((
+            repeat(0.., annotation_attribute),
+            repeat(0.., alt((annotation_element.void(), literal.void()))),
+        )),
     )
-    .parse(input)
+        .map(|(name, (attributes, ()))| AnnotationElement { name, attributes })
+        .parse_next(input)
 }
 
-fn annotation(input: &str) -> ParserResult<'_, (Vec<AnnotationAttribute>, Vec<AnnotationElement>)> {
-    bracketed((many0(annotation_attribute), many0(annotation_element))).parse(input)
+fn annotation(
+    input: &mut &str,
+) -> ParserResult<(Vec<AnnotationAttribute>, Vec<AnnotationElement>)> {
+    bracketed((
+        repeat(0.., annotation_attribute),
+        repeat(0.., annotation_element),
+    ))
+    .parse_next(input)
 }
 
-fn annotation_attribute(input: &str) -> ParserResult<'_, AnnotationAttribute> {
-    map((name, symbol("="), literal), |(name, _, value)| {
-        AnnotationAttribute { name, value }
-    })
-    .parse(input)
+fn annotation_attribute(input: &mut &str) -> ParserResult<AnnotationAttribute> {
+    (name, symbol("="), literal)
+        .map(|(name, _, value)| AnnotationAttribute { name, value })
+        .parse_next(input)
 }
 
 fn annotated<'a, T>(
-    parser: impl Parser<&'a str, Output = T, Error = ParserError<'a>>,
-) -> impl Parser<&'a str, Output = T, Error = ParserError<'a>> {
-    preceded(many0(annotation), parser)
+    parser: impl Parser<&'a str, T, ParserError>,
+) -> impl Parser<&'a str, T, ParserError> {
+    preceded(repeat(0.., annotation).map(|()| ()), parser)
 }
 
-fn follow_annotation(input: &str) -> ParserResult<'_, ()> {
-    value((), (symbol(">>"), annotation_element)).parse(input)
+fn follow_annotation(input: &mut &str) -> ParserResult<()> {
+    (symbol(">>"), annotation_element).void().parse_next(input)
 }
 
-fn name(input: &str) -> ParserResult<'_, Name> {
-    map(
-        blanked((opt(terminated(raw_identifier, char(':'))), raw_identifier)),
-        |(prefix, local)| Name { prefix, local },
-    )
-    .parse(input)
+fn name(input: &mut &str) -> ParserResult<Name> {
+    blanked((opt(terminated(raw_identifier, ':')), raw_identifier))
+        .map(|(prefix, local)| Name { prefix, local })
+        .parse_next(input)
 }
 
-fn identifier(input: &str) -> ParserResult<'_, Identifier> {
-    blanked(raw_identifier).parse(input)
+fn identifier(input: &mut &str) -> ParserResult<Identifier> {
+    blanked(raw_identifier).parse_next(input)
 }
 
-fn raw_identifier(input: &str) -> ParserResult<'_, Identifier> {
-    map(
-        preceded(
-            opt(char('\\')),
-            separated_list1(
-                char(IDENTIFIER_COMPONENT_SEPARATOR),
-                recognize((alpha1, many0(satisfy(is_identifier_char)))),
-            ),
+fn raw_identifier(input: &mut &str) -> ParserResult<Identifier> {
+    preceded(
+        opt('\\'),
+        separated(
+            1..,
+            (alpha1, take_while(0.., is_identifier_char)).take(),
+            IDENTIFIER_COMPONENT_SEPARATOR,
         ),
-        |mut parts: Vec<&str>| Identifier {
-            component: parts.remove(0).to_owned(),
-            sub_components: parts.into_iter().map(ToOwned::to_owned).collect(),
-        },
     )
-    .parse(input)
-}
-
-fn literal(input: &str) -> ParserResult<'_, String> {
-    map(separated_list1(symbol("~"), literal_segment), |segments| {
-        segments.join("")
+    .map(|mut parts: Vec<&str>| Identifier {
+        component: parts.remove(0).to_owned(),
+        sub_components: parts.into_iter().map(ToOwned::to_owned).collect(),
     })
-    .parse(input)
+    .parse_next(input)
 }
 
-fn literal_segment(input: &str) -> ParserResult<'_, String> {
-    blanked(alt((quoted('"', "\\\""), quoted('\'', "\\'")))).parse(input)
+fn literal(input: &mut &str) -> ParserResult<String> {
+    separated(1.., literal_segment, symbol("~")).parse_next(input)
 }
 
-fn quoted<'a>(
-    delimiter: char,
-    not: &'static str,
-) -> impl Parser<&'a str, Output = String, Error = ParserError<'a>> {
+fn literal_segment(input: &mut &str) -> ParserResult<String> {
+    blanked(alt((quoted('"', "\\\""), quoted('\'', "\\'")))).parse_next(input)
+}
+
+fn quoted<'a>(delimiter: char, not: &'static str) -> impl Parser<&'a str, String, ParserError> {
     delimited(
-        char(delimiter),
-        fold_many0(
+        delimiter,
+        repeat(
+            0..,
             alt((
-                map(escape_sequence, |character| Cow::Owned(character.into())),
+                escape_sequence.map(|character| Cow::Owned(character.into())),
                 // TODO Reject malformed escape sequences instead of keeping
                 // them as literal text.
-                map(tag("\\"), Cow::Borrowed),
-                map(is_not(not), Cow::Borrowed),
+                "\\".map(Cow::Borrowed),
+                take_till(1.., |character| not.contains(character)).map(Cow::Borrowed),
             )),
-            String::new,
-            |mut string, piece| {
-                string.push_str(&piece);
-                string
-            },
         ),
-        char(delimiter),
+        delimiter,
     )
 }
 
-fn keyword<'a>(
-    keyword: &'static str,
-) -> impl Parser<&'a str, Output = &'a str, Error = ParserError<'a>> {
+fn keyword<'a>(keyword: &'static str) -> impl Parser<&'a str, &'a str, ParserError> {
     blanked(terminated(
-        tag(keyword),
-        not(peek(satisfy(|character| {
-            is_identifier_char(character) || character == IDENTIFIER_COMPONENT_SEPARATOR
-        }))),
+        keyword,
+        not(one_of((is_identifier_char, IDENTIFIER_COMPONENT_SEPARATOR))),
     ))
 }
 
-fn symbol<'a>(
-    symbol: &'static str,
-) -> impl Parser<&'a str, Output = &'a str, Error = ParserError<'a>> {
-    blanked(tag(symbol))
+fn symbol<'a>(symbol: &'static str) -> impl Parser<&'a str, &'a str, ParserError> {
+    blanked(symbol)
 }
 
 fn parenthesized<'a, T>(
-    parser: impl Parser<&'a str, Output = T, Error = ParserError<'a>>,
-) -> impl Parser<&'a str, Output = T, Error = ParserError<'a>> {
+    parser: impl Parser<&'a str, T, ParserError>,
+) -> impl Parser<&'a str, T, ParserError> {
     delimited(symbol("("), parser, symbol(")"))
 }
 
 fn braced<'a, T>(
-    parser: impl Parser<&'a str, Output = T, Error = ParserError<'a>>,
-) -> impl Parser<&'a str, Output = T, Error = ParserError<'a>> {
+    parser: impl Parser<&'a str, T, ParserError>,
+) -> impl Parser<&'a str, T, ParserError> {
     delimited(symbol("{"), parser, symbol("}"))
 }
 
 fn bracketed<'a, T>(
-    parser: impl Parser<&'a str, Output = T, Error = ParserError<'a>>,
-) -> impl Parser<&'a str, Output = T, Error = ParserError<'a>> {
+    parser: impl Parser<&'a str, T, ParserError>,
+) -> impl Parser<&'a str, T, ParserError> {
     delimited(symbol("["), parser, symbol("]"))
 }
 
 fn blanked<'a, T>(
-    parser: impl Parser<&'a str, Output = T, Error = ParserError<'a>>,
-) -> impl Parser<&'a str, Output = T, Error = ParserError<'a>> {
+    parser: impl Parser<&'a str, T, ParserError>,
+) -> impl Parser<&'a str, T, ParserError> {
     delimited(blank, parser, blank)
 }
 
-fn blank(input: &str) -> ParserResult<'_, ()> {
-    value((), many0(alt((value((), multispace1), comment)))).parse(input)
+fn blank(input: &mut &str) -> ParserResult<()> {
+    repeat(0.., alt((multispace1.void(), comment))).parse_next(input)
 }
 
-fn comment(input: &str) -> ParserResult<'_, ()> {
-    value(
-        (),
-        (
-            preceded(tag("#"), take_till(|character| character == '\n')),
-            opt(char('\n')),
-        ),
-    )
-    .parse(input)
+fn comment(input: &mut &str) -> ParserResult<()> {
+    (preceded("#", take_till(0.., '\n')), opt('\n'))
+        .void()
+        .parse_next(input)
 }
 
 // TODO Parse escape sequences with multiple `x` characters.
 // TODO Reject code points invalid in XML.
-fn escape_sequence(input: &str) -> ParserResult<'_, char> {
-    map_opt(delimited(tag("\\x{"), hex_digit1, char('}')), |digits| {
-        char::from_u32(u32::from_str_radix(digits, 16).ok()?)
-    })
-    .parse(input)
+fn escape_sequence(input: &mut &str) -> ParserResult<char> {
+    delimited("\\x{", hex_digit1, '}')
+        .verify_map(|digits| char::from_u32(u32::from_str_radix(digits, 16).ok()?))
+        .parse_next(input)
 }
 
 const fn is_identifier_char(character: char) -> bool {
@@ -570,7 +512,7 @@ mod tests {
         #[test]
         fn parse_html() {
             assert_eq!(
-                identifier("html"),
+                identifier.parse_peek("html"),
                 Ok((
                     "",
                     Identifier {
@@ -584,7 +526,7 @@ mod tests {
         #[test]
         fn parse_svg() {
             assert_eq!(
-                identifier("svg"),
+                identifier.parse_peek("svg"),
                 Ok((
                     "",
                     Identifier {
@@ -598,7 +540,7 @@ mod tests {
         #[test]
         fn parse_common_attributes() {
             assert_eq!(
-                identifier("common.attributes"),
+                identifier.parse_peek("common.attributes"),
                 Ok((
                     "",
                     Identifier {
@@ -612,7 +554,7 @@ mod tests {
         #[test]
         fn parse_escaped_keyword() {
             assert_eq!(
-                identifier("\\element"),
+                identifier.parse_peek("\\element"),
                 Ok((
                     "",
                     Identifier {
@@ -625,7 +567,7 @@ mod tests {
 
         #[test]
         fn fail_on_invalid_character() {
-            assert!(identifier("!invalid").is_err());
+            assert!(identifier.parse_peek("!invalid").is_err());
         }
     }
 
@@ -636,7 +578,7 @@ mod tests {
         #[test]
         fn parse_double_quoted_string() {
             assert_eq!(
-                literal("\"http://www.w3.org/1999/xhtml\""),
+                literal.parse_peek("\"http://www.w3.org/1999/xhtml\""),
                 Ok(("", "http://www.w3.org/1999/xhtml".into()))
             );
         }
@@ -644,30 +586,36 @@ mod tests {
         #[test]
         fn parse_single_quoted_string() {
             assert_eq!(
-                literal("'http://www.w3.org/2000/svg'"),
+                literal.parse_peek("'http://www.w3.org/2000/svg'"),
                 Ok(("", "http://www.w3.org/2000/svg".into()))
             );
         }
 
         #[test]
         fn parse_concatenated_literals() {
-            assert_eq!(literal("\"foo\" ~ \"bar\""), Ok(("", "foobar".into())));
+            assert_eq!(
+                literal.parse_peek("\"foo\" ~ \"bar\""),
+                Ok(("", "foobar".into()))
+            );
         }
 
         #[test]
         fn parse_escape_sequence() {
-            assert_eq!(literal("\"\\x{A}\""), Ok(("", "\n".into())));
+            assert_eq!(literal.parse_peek("\"\\x{A}\""), Ok(("", "\n".into())));
         }
 
         #[test]
         fn keep_backslash() {
-            assert_eq!(literal(r#""\s*\S\s*""#), Ok(("", r"\s*\S\s*".into())));
+            assert_eq!(
+                literal.parse_peek(r#""\s*\S\s*""#),
+                Ok(("", r"\s*\S\s*".into()))
+            );
         }
 
         #[test]
         fn parse_quote_in_other_quotes() {
-            assert_eq!(literal("'\"'"), Ok(("", "\"".into())));
-            assert_eq!(literal("\"'\""), Ok(("", "'".into())));
+            assert_eq!(literal.parse_peek("'\"'"), Ok(("", "\"".into())));
+            assert_eq!(literal.parse_peek("\"'\""), Ok(("", "'".into())));
         }
     }
 
@@ -678,7 +626,7 @@ mod tests {
         #[test]
         fn parse_unprefixed_name() {
             assert_eq!(
-                name("div"),
+                name.parse_peek("div"),
                 Ok((
                     "",
                     Name {
@@ -695,7 +643,7 @@ mod tests {
         #[test]
         fn parse_prefixed_name() {
             assert_eq!(
-                name("html:div"),
+                name.parse_peek("html:div"),
                 Ok((
                     "",
                     Name {
@@ -715,7 +663,7 @@ mod tests {
         #[test]
         fn parse_prefixed_name_with_dots() {
             assert_eq!(
-                name("xsd:integer"),
+                name.parse_peek("xsd:integer"),
                 Ok((
                     "",
                     Name {
@@ -739,17 +687,17 @@ mod tests {
 
         #[test]
         fn parse_whitespace() {
-            assert_eq!(blank("  \n\t  "), Ok(("", ())));
+            assert_eq!(blank.parse_peek("  \n\t  "), Ok(("", ())));
         }
 
         #[test]
         fn parse_comments() {
-            assert_eq!(blank("# comment\n# another"), Ok(("", ())));
+            assert_eq!(blank.parse_peek("# comment\n# another"), Ok(("", ())));
         }
 
         #[test]
         fn parse_mixed_whitespace_and_comments() {
-            assert_eq!(blank("  # comment\n  "), Ok(("", ())));
+            assert_eq!(blank.parse_peek("  # comment\n  "), Ok(("", ())));
         }
     }
 
@@ -759,13 +707,13 @@ mod tests {
 
         #[test]
         fn parse_any_name() {
-            assert_eq!(name_class("*"), Ok(("", NameClass::Any)));
+            assert_eq!(name_class.parse_peek("*"), Ok(("", NameClass::Any)));
         }
 
         #[test]
         fn parse_ns_name() {
             assert_eq!(
-                name_class("html:*"),
+                name_class.parse_peek("html:*"),
                 Ok((
                     "",
                     NameClass::Namespace(Some(Identifier {
@@ -779,7 +727,7 @@ mod tests {
         #[test]
         fn parse_name() {
             assert_eq!(
-                name_class("svg:rect"),
+                name_class.parse_peek("svg:rect"),
                 Ok((
                     "",
                     NameClass::Name(Name {
@@ -799,7 +747,7 @@ mod tests {
         #[test]
         fn parse_choice() {
             assert_eq!(
-                name_class("html:div | html:span"),
+                name_class.parse_peek("html:div | html:span"),
                 Ok((
                     "",
                     NameClass::Choice(vec![
@@ -831,7 +779,7 @@ mod tests {
         #[test]
         fn parse_except() {
             assert_eq!(
-                name_class("html:* - html:script"),
+                name_class.parse_peek("html:* - html:script"),
                 Ok((
                     "",
                     NameClass::Except {
@@ -862,7 +810,7 @@ mod tests {
         #[test]
         fn parse_element() {
             assert_eq!(
-                pattern("element html { empty }"),
+                pattern.parse_peek("element html { empty }"),
                 Ok((
                     "",
                     Pattern::Element {
@@ -882,7 +830,7 @@ mod tests {
         #[test]
         fn parse_attribute() {
             assert_eq!(
-                pattern("attribute id { text }"),
+                pattern.parse_peek("attribute id { text }"),
                 Ok((
                     "",
                     Pattern::Attribute {
@@ -902,7 +850,7 @@ mod tests {
         #[test]
         fn parse_choice() {
             assert_eq!(
-                pattern("text | empty"),
+                pattern.parse_peek("text | empty"),
                 Ok(("", Pattern::Choice(vec![Pattern::Text, Pattern::Empty])))
             );
         }
@@ -910,7 +858,7 @@ mod tests {
         #[test]
         fn parse_interleave() {
             assert_eq!(
-                pattern("text & empty"),
+                pattern.parse_peek("text & empty"),
                 Ok(("", Pattern::Interleave(vec![Pattern::Text, Pattern::Empty])))
             );
         }
@@ -918,7 +866,7 @@ mod tests {
         #[test]
         fn parse_group() {
             assert_eq!(
-                pattern("text , empty"),
+                pattern.parse_peek("text , empty"),
                 Ok(("", Pattern::Group(vec![Pattern::Text, Pattern::Empty])))
             );
         }
@@ -926,15 +874,15 @@ mod tests {
         #[test]
         fn parse_quantifiers() {
             assert_eq!(
-                pattern("text?"),
+                pattern.parse_peek("text?"),
                 Ok(("", Pattern::Optional(Box::new(Pattern::Text))))
             );
             assert_eq!(
-                pattern("text*"),
+                pattern.parse_peek("text*"),
                 Ok(("", Pattern::Many0(Box::new(Pattern::Text))))
             );
             assert_eq!(
-                pattern("text+"),
+                pattern.parse_peek("text+"),
                 Ok(("", Pattern::Many1(Box::new(Pattern::Text))))
             );
         }
@@ -942,7 +890,7 @@ mod tests {
         #[test]
         fn parse_data() {
             assert_eq!(
-                pattern("xsd:integer { minInclusive = \"1\" }"),
+                pattern.parse_peek("xsd:integer { minInclusive = \"1\" }"),
                 Ok((
                     "",
                     Pattern::Data {
@@ -975,7 +923,7 @@ mod tests {
         #[test]
         fn parse_data_with_prefixed_name() {
             assert_eq!(
-                pattern("xsd:integer"),
+                pattern.parse_peek("xsd:integer"),
                 Ok((
                     "",
                     Pattern::Data {
@@ -999,7 +947,7 @@ mod tests {
         #[test]
         fn parse_data_with_primitive_type() {
             assert_eq!(
-                pattern("string"),
+                pattern.parse_peek("string"),
                 Ok((
                     "",
                     Pattern::Data {
@@ -1014,7 +962,7 @@ mod tests {
         #[test]
         fn parse_name_pattern() {
             assert_eq!(
-                pattern("foo"),
+                pattern.parse_peek("foo"),
                 Ok((
                     "",
                     Pattern::Name(Name {
@@ -1031,7 +979,7 @@ mod tests {
         #[test]
         fn parse_value() {
             assert_eq!(
-                pattern("string \"auto\""),
+                pattern.parse_peek("string \"auto\""),
                 Ok((
                     "",
                     Pattern::Value {
@@ -1046,7 +994,7 @@ mod tests {
         fn respect_precedence() {
             // , > & > |
             assert_eq!(
-                pattern("a , b & c | d"),
+                pattern.parse_peek("a , b & c | d"),
                 Ok((
                     "",
                     Pattern::Choice(vec![
@@ -1095,7 +1043,7 @@ mod tests {
         #[test]
         fn parse_namespace_declaration() {
             assert_eq!(
-                declaration("namespace html = \"http://www.w3.org/1999/xhtml\""),
+                declaration.parse_peek("namespace html = \"http://www.w3.org/1999/xhtml\""),
                 Ok((
                     "",
                     Declaration::Namespace(NamespaceDeclaration {
@@ -1112,7 +1060,7 @@ mod tests {
         #[test]
         fn parse_default_namespace_declaration() {
             assert_eq!(
-                declaration("default namespace = \"http://www.w3.org/1999/xhtml\""),
+                declaration.parse_peek("default namespace = \"http://www.w3.org/1999/xhtml\""),
                 Ok((
                     "",
                     Declaration::DefaultNamespace(DefaultNamespaceDeclaration {
@@ -1126,7 +1074,7 @@ mod tests {
         #[test]
         fn parse_default_namespace_declaration_with_prefix() {
             assert_eq!(
-                declaration("default namespace svg = \"http://www.w3.org/2000/svg\""),
+                declaration.parse_peek("default namespace svg = \"http://www.w3.org/2000/svg\""),
                 Ok((
                     "",
                     Declaration::DefaultNamespace(DefaultNamespaceDeclaration {
@@ -1143,7 +1091,8 @@ mod tests {
         #[test]
         fn parse_datatypes_declaration() {
             assert_eq!(
-                declaration("datatypes xsd = \"http://www.w3.org/2001/XMLSchema-datatypes\""),
+                declaration
+                    .parse_peek("datatypes xsd = \"http://www.w3.org/2001/XMLSchema-datatypes\""),
                 Ok((
                     "",
                     Declaration::Datatypes(DatatypesDeclaration {
@@ -1165,7 +1114,7 @@ mod tests {
         #[test]
         fn parse_start() {
             assert_eq!(
-                grammar("start = element html { empty }"),
+                grammar.parse_peek("start = element html { empty }"),
                 Ok((
                     "",
                     Grammar {
@@ -1190,7 +1139,7 @@ mod tests {
         #[test]
         fn parse_definition() {
             assert_eq!(
-                grammar("common.attrib = attribute class { text }"),
+                grammar.parse_peek("common.attrib = attribute class { text }"),
                 Ok((
                     "",
                     Grammar {
@@ -1219,7 +1168,7 @@ mod tests {
         #[test]
         fn parse_include() {
             assert_eq!(
-                grammar("include \"common.rnc\""),
+                grammar.parse_peek("include \"common.rnc\""),
                 Ok((
                     "",
                     Grammar {
@@ -1236,7 +1185,7 @@ mod tests {
         #[test]
         fn parse_div() {
             assert_eq!(
-                grammar("div { start = empty }"),
+                grammar.parse_peek("div { start = empty }"),
                 Ok((
                     "",
                     Grammar {
@@ -1259,7 +1208,7 @@ mod tests {
         #[test]
         fn parse_pattern_schema() {
             assert_eq!(
-                schema("element html { empty }"),
+                schema.parse_peek("element html { empty }"),
                 Ok((
                     "",
                     Schema {
@@ -1282,7 +1231,7 @@ mod tests {
         #[test]
         fn parse_grammar_schema() {
             assert_eq!(
-                schema("start = empty"),
+                schema.parse_peek("start = empty"),
                 Ok((
                     "",
                     Schema {
@@ -1301,7 +1250,7 @@ mod tests {
         #[test]
         fn parse_grammar_schema_with_trailing_whitespace() {
             assert_eq!(
-                schema("start = empty  "),
+                schema.parse_peek("start = empty  "),
                 Ok((
                     "",
                     Schema {
@@ -1320,7 +1269,7 @@ mod tests {
         #[test]
         fn parse_schema_with_declarations() {
             assert_eq!(
-                schema(indoc! {r#"
+                schema.parse_peek(indoc! {r#"
                     namespace html = "http://www.w3.org/1999/xhtml"
                     start = element html:html { empty }
                 "#}),
@@ -1365,7 +1314,7 @@ mod tests {
         #[test]
         fn parse_annotation_attribute() {
             assert_eq!(
-                annotation_attribute("a:b = \"c\""),
+                annotation_attribute.parse_peek("a:b = \"c\""),
                 Ok((
                     "",
                     AnnotationAttribute {
@@ -1388,7 +1337,7 @@ mod tests {
         #[test]
         fn parse_annotation_element() {
             assert_eq!(
-                annotation_element("a:b [ c:d = \"e\" ]"),
+                annotation_element.parse_peek("a:b [ c:d = \"e\" ]"),
                 Ok((
                     "",
                     AnnotationElement {
@@ -1427,18 +1376,21 @@ mod tests {
 
         #[test]
         fn parse_assignment() {
-            assert_eq!(assignment_operator("="), Ok(("", None)));
+            assert_eq!(assignment_operator.parse_peek("="), Ok(("", None)));
         }
 
         #[test]
         fn parse_choice_assignment() {
-            assert_eq!(assignment_operator("|="), Ok(("", Some(Combine::Choice))));
+            assert_eq!(
+                assignment_operator.parse_peek("|="),
+                Ok(("", Some(Combine::Choice)))
+            );
         }
 
         #[test]
         fn parse_interleave_assignment() {
             assert_eq!(
-                assignment_operator("&="),
+                assignment_operator.parse_peek("&="),
                 Ok(("", Some(Combine::Interleave)))
             );
         }
@@ -1451,7 +1403,7 @@ mod tests {
         #[test]
         fn parse_data_with_parameters() {
             assert_eq!(
-                data_pattern("xsd:string { minLength = \"1\" }"),
+                data_pattern.parse_peek("xsd:string { minLength = \"1\" }"),
                 Ok((
                     "",
                     Pattern::Data {
@@ -1484,7 +1436,7 @@ mod tests {
         #[test]
         fn parse_data_with_except() {
             assert_eq!(
-                data_pattern("xsd:string - \"foo\""),
+                data_pattern.parse_peek("xsd:string - \"foo\""),
                 Ok((
                     "",
                     Pattern::Data {
@@ -1511,7 +1463,7 @@ mod tests {
         #[test]
         fn parse_plain_prefixed_name() {
             assert_eq!(
-                data_pattern("xsd:string"),
+                data_pattern.parse_peek("xsd:string"),
                 Ok((
                     "",
                     Pattern::Data {
@@ -1535,7 +1487,7 @@ mod tests {
         #[test]
         fn parse_primitive_type() {
             assert_eq!(
-                data_pattern("token"),
+                data_pattern.parse_peek("token"),
                 Ok((
                     "",
                     Pattern::Data {
@@ -1549,7 +1501,7 @@ mod tests {
 
         #[test]
         fn fail_on_plain_unprefixed_name() {
-            assert!(data_pattern("foo").is_err());
+            assert!(data_pattern.parse_peek("foo").is_err());
         }
     }
 
@@ -1560,7 +1512,7 @@ mod tests {
         #[test]
         fn parse_inherit() {
             assert_eq!(
-                inherit("inherit = xhtml"),
+                inherit.parse_peek("inherit = xhtml"),
                 Ok((
                     "",
                     Inherit {
@@ -1581,7 +1533,7 @@ mod tests {
         #[test]
         fn parse_parameter() {
             assert_eq!(
-                parameter("minLength = \"1\""),
+                parameter.parse_peek("minLength = \"1\""),
                 Ok((
                     "",
                     Parameter {
@@ -1606,7 +1558,7 @@ mod tests {
         #[test]
         fn parse_element() {
             assert_eq!(
-                element_pattern("element html { empty }"),
+                element_pattern.parse_peek("element html { empty }"),
                 Ok((
                     "",
                     Pattern::Element {
@@ -1631,7 +1583,7 @@ mod tests {
         #[test]
         fn parse_attribute() {
             assert_eq!(
-                attribute_pattern("attribute id { text }"),
+                attribute_pattern.parse_peek("attribute id { text }"),
                 Ok((
                     "",
                     Pattern::Attribute {
@@ -1656,7 +1608,7 @@ mod tests {
         #[test]
         fn parse_list() {
             assert_eq!(
-                list_pattern("list { text }"),
+                list_pattern.parse_peek("list { text }"),
                 Ok(("", Pattern::List(Box::new(Pattern::Text))))
             );
         }
@@ -1668,7 +1620,7 @@ mod tests {
 
         #[test]
         fn parse_text() {
-            assert_eq!(text_pattern("text"), Ok(("", Pattern::Text)));
+            assert_eq!(text_pattern.parse_peek("text"), Ok(("", Pattern::Text)));
         }
     }
 
@@ -1678,7 +1630,7 @@ mod tests {
 
         #[test]
         fn parse_empty() {
-            assert_eq!(empty_pattern("empty"), Ok(("", Pattern::Empty)));
+            assert_eq!(empty_pattern.parse_peek("empty"), Ok(("", Pattern::Empty)));
         }
     }
 
@@ -1689,7 +1641,7 @@ mod tests {
         #[test]
         fn parse_not_allowed() {
             assert_eq!(
-                not_allowed_pattern("notAllowed"),
+                not_allowed_pattern.parse_peek("notAllowed"),
                 Ok(("", Pattern::NotAllowed))
             );
         }
@@ -1702,7 +1654,7 @@ mod tests {
         #[test]
         fn parse_external() {
             assert_eq!(
-                external_pattern("external \"common.rnc\""),
+                external_pattern.parse_peek("external \"common.rnc\""),
                 Ok(("", Pattern::External("common.rnc".into())))
             );
         }
@@ -1715,7 +1667,7 @@ mod tests {
         #[test]
         fn parse_grammar() {
             assert_eq!(
-                grammar_pattern("grammar { start = empty }"),
+                grammar_pattern.parse_peek("grammar { start = empty }"),
                 Ok((
                     "",
                     Pattern::Grammar(Grammar {
@@ -1735,13 +1687,13 @@ mod tests {
 
         #[test]
         fn parse_any_name() {
-            assert_eq!(primary_name_class("*"), Ok(("", NameClass::Any)));
+            assert_eq!(primary_name_class.parse_peek("*"), Ok(("", NameClass::Any)));
         }
 
         #[test]
         fn parse_ns_name() {
             assert_eq!(
-                primary_name_class("html:*"),
+                primary_name_class.parse_peek("html:*"),
                 Ok((
                     "",
                     NameClass::Namespace(Some(Identifier {
@@ -1755,7 +1707,7 @@ mod tests {
         #[test]
         fn parse_parenthesized() {
             assert_eq!(
-                primary_name_class("(html:div)"),
+                primary_name_class.parse_peek("(html:div)"),
                 Ok((
                     "",
                     NameClass::Name(Name {
@@ -1780,7 +1732,7 @@ mod tests {
         #[test]
         fn parse_start() {
             assert_eq!(
-                start("start = empty"),
+                start.parse_peek("start = empty"),
                 Ok((
                     "",
                     Start {
@@ -1794,7 +1746,7 @@ mod tests {
         #[test]
         fn parse_start_with_choice_assignment() {
             assert_eq!(
-                start("start |= empty"),
+                start.parse_peek("start |= empty"),
                 Ok((
                     "",
                     Start {
@@ -1813,7 +1765,7 @@ mod tests {
         #[test]
         fn parse_definition() {
             assert_eq!(
-                definition("foo = text"),
+                definition.parse_peek("foo = text"),
                 Ok((
                     "",
                     Definition {
@@ -1831,13 +1783,12 @@ mod tests {
 
     mod div {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_div() {
             assert_eq!(
-                div(grammar).parse("div { start = empty }"),
+                div(grammar).parse_peek("div { start = empty }"),
                 Ok((
                     "",
                     Grammar {
@@ -1853,7 +1804,7 @@ mod tests {
         #[test]
         fn parse_choice_definition() {
             assert_eq!(
-                grammar("MathExpression |= PresentationExpression"),
+                grammar.parse_peek("MathExpression |= PresentationExpression"),
                 Ok((
                     "",
                     Grammar {
@@ -1879,7 +1830,7 @@ mod tests {
         #[test]
         fn parse_multiple_definitions() {
             assert_eq!(
-                grammar(indoc! {r#"
+                grammar.parse_peek(indoc! {r#"
                     foo = text
                     bar |= empty
                 "#}),
@@ -1917,7 +1868,7 @@ mod tests {
         #[test]
         fn parse_include() {
             assert_eq!(
-                include("include \"foo.rnc\""),
+                include.parse_peek("include \"foo.rnc\""),
                 Ok((
                     "",
                     GrammarContent::Include(Include {
@@ -1932,7 +1883,7 @@ mod tests {
         #[test]
         fn parse_include_with_inherit() {
             assert_eq!(
-                include("include \"foo.rnc\" inherit = bar"),
+                include.parse_peek("include \"foo.rnc\" inherit = bar"),
                 Ok((
                     "",
                     GrammarContent::Include(Include {
@@ -1952,7 +1903,7 @@ mod tests {
         #[test]
         fn parse_include_with_definition() {
             assert_eq!(
-                include("include \"foo.rnc\" { bar = empty }"),
+                include.parse_peek("include \"foo.rnc\" { bar = empty }"),
                 Ok((
                     "",
                     GrammarContent::Include(Include {
@@ -1974,7 +1925,7 @@ mod tests {
         #[test]
         fn parse_include_with_start() {
             assert_eq!(
-                include("include \"foo.rnc\" { start = empty }"),
+                include.parse_peek("include \"foo.rnc\" { start = empty }"),
                 Ok((
                     "",
                     GrammarContent::Include(Include {
@@ -1992,7 +1943,7 @@ mod tests {
         #[test]
         fn parse_include_with_div() {
             assert_eq!(
-                include("include \"foo.rnc\" { div { start = empty } }"),
+                include.parse_peek("include \"foo.rnc\" { div { start = empty } }"),
                 Ok((
                     "",
                     GrammarContent::Include(Include {
@@ -2013,19 +1964,18 @@ mod tests {
 
         #[test]
         fn fail_on_include() {
-            assert!(include_content("include \"foo.rnc\"").is_err());
+            assert!(include_content.parse_peek("include \"foo.rnc\"").is_err());
         }
     }
 
     mod annotated {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_annotated_pattern() {
             assert_eq!(
-                annotated(text_pattern).parse("[ a:b = \"c\" ] text"),
+                annotated(text_pattern).parse_peek("[ a:b = \"c\" ] text"),
                 Ok(("", Pattern::Text))
             );
         }
@@ -2037,30 +1987,28 @@ mod tests {
 
         #[test]
         fn parse_follow_annotation() {
-            assert_eq!(follow_annotation(">> a:b [ ]"), Ok(("", ())));
+            assert_eq!(follow_annotation.parse_peek(">> a:b [ ]"), Ok(("", ())));
         }
     }
 
     mod symbol {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_symbol() {
-            assert_eq!(symbol("|").parse(" | "), Ok(("", "|")));
+            assert_eq!(symbol("|").parse_peek(" | "), Ok(("", "|")));
         }
     }
 
     mod parenthesized {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_parenthesized() {
             assert_eq!(
-                parenthesized(text_pattern).parse("( text )"),
+                parenthesized(text_pattern).parse_peek("( text )"),
                 Ok(("", Pattern::Text))
             );
         }
@@ -2068,13 +2016,12 @@ mod tests {
 
     mod braced {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_braced() {
             assert_eq!(
-                braced(text_pattern).parse("{ text }"),
+                braced(text_pattern).parse_peek("{ text }"),
                 Ok(("", Pattern::Text))
             );
         }
@@ -2082,13 +2029,12 @@ mod tests {
 
     mod bracketed {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_bracketed() {
             assert_eq!(
-                bracketed(text_pattern).parse("[ text ]"),
+                bracketed(text_pattern).parse_peek("[ text ]"),
                 Ok(("", Pattern::Text))
             );
         }
@@ -2096,13 +2042,12 @@ mod tests {
 
     mod blanked {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_blanked() {
             assert_eq!(
-                blanked(text_pattern).parse("  text  "),
+                blanked(text_pattern).parse_peek("  text  "),
                 Ok(("", Pattern::Text))
             );
         }
@@ -2114,12 +2059,12 @@ mod tests {
 
         #[test]
         fn parse_comment() {
-            assert_eq!(comment("# foo\n"), Ok(("", ())));
+            assert_eq!(comment.parse_peek("# foo\n"), Ok(("", ())));
         }
 
         #[test]
         fn parse_comment_without_newline() {
-            assert_eq!(comment("# foo"), Ok(("", ())));
+            assert_eq!(comment.parse_peek("# foo"), Ok(("", ())));
         }
     }
 
@@ -2130,7 +2075,7 @@ mod tests {
         #[test]
         fn parse_raw_identifier() {
             assert_eq!(
-                raw_identifier("foo.bar"),
+                raw_identifier.parse_peek("foo.bar"),
                 Ok((
                     "",
                     Identifier {
@@ -2144,7 +2089,7 @@ mod tests {
         #[test]
         fn parse_escaped_raw_identifier() {
             assert_eq!(
-                raw_identifier("\\element"),
+                raw_identifier.parse_peek("\\element"),
                 Ok((
                     "",
                     Identifier {
@@ -2162,29 +2107,34 @@ mod tests {
 
         #[test]
         fn parse_quoted_segment() {
-            assert_eq!(literal_segment("\"foo\""), Ok(("", "foo".into())));
+            assert_eq!(
+                literal_segment.parse_peek("\"foo\""),
+                Ok(("", "foo".into()))
+            );
         }
     }
 
     mod quoted {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_quoted_string() {
-            assert_eq!(quoted('"', "\\\"").parse("\"foo\""), Ok(("", "foo".into())));
+            assert_eq!(
+                quoted('"', "\\\"").parse_peek("\"foo\""),
+                Ok(("", "foo".into()))
+            );
         }
 
         #[test]
         fn parse_empty_quoted_string() {
-            assert_eq!(quoted('"', "\\\"").parse("\"\""), Ok(("", "".into())));
+            assert_eq!(quoted('"', "\\\"").parse_peek("\"\""), Ok(("", "".into())));
         }
 
         #[test]
         fn keep_trailing_backslash() {
             assert_eq!(
-                quoted('"', "\\\"").parse("\"foo\\\""),
+                quoted('"', "\\\"").parse_peek("\"foo\\\""),
                 Ok(("", "foo\\".into()))
             );
         }
@@ -2196,27 +2146,30 @@ mod tests {
 
         #[test]
         fn parse_short_escape() {
-            assert_eq!(escape_sequence("\\x{A}"), Ok(("", '\n')));
+            assert_eq!(escape_sequence.parse_peek("\\x{A}"), Ok(("", '\n')));
         }
 
         #[test]
         fn parse_long_escape() {
-            assert_eq!(escape_sequence("\\x{1F600}"), Ok(("", '\u{1F600}')));
+            assert_eq!(
+                escape_sequence.parse_peek("\\x{1F600}"),
+                Ok(("", '\u{1F600}'))
+            );
         }
 
         #[test]
         fn fail_on_empty_escape() {
-            assert!(escape_sequence("\\x{}").is_err());
+            assert!(escape_sequence.parse_peek("\\x{}").is_err());
         }
 
         #[test]
         fn fail_on_invalid_code_point() {
-            assert!(escape_sequence("\\x{110000}").is_err());
+            assert!(escape_sequence.parse_peek("\\x{110000}").is_err());
         }
 
         #[test]
         fn fail_on_code_point_overflow() {
-            assert!(escape_sequence("\\x{FFFFFFFFF}").is_err());
+            assert!(escape_sequence.parse_peek("\\x{FFFFFFFFF}").is_err());
         }
     }
 
@@ -2227,7 +2180,7 @@ mod tests {
         #[test]
         fn parse_choice() {
             assert_eq!(
-                name_class_choice("html:div - html:span"),
+                name_class_choice.parse_peek("html:div - html:span"),
                 Ok((
                     "",
                     NameClass::Except {
@@ -2262,9 +2215,14 @@ mod tests {
         use pretty_assertions::assert_eq;
 
         #[test]
+        fn parse_no_parameters() {
+            assert_eq!(parameters.parse_peek("{ }"), Ok(("", vec![])));
+        }
+
+        #[test]
         fn parse_parameters() {
             assert_eq!(
-                parameters("{ minLength = \"1\" }"),
+                parameters.parse_peek("{ minLength = \"1\" }"),
                 Ok((
                     "",
                     vec![Parameter {
@@ -2280,6 +2238,89 @@ mod tests {
                 ))
             );
         }
+
+        #[test]
+        fn parse_parameters_separated_by_blanks() {
+            assert_eq!(
+                parameters.parse_peek("{ minLength = \"1\" maxLength = \"2\" }"),
+                Ok((
+                    "",
+                    vec![
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "minLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "1".into(),
+                        },
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "maxLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "2".into(),
+                        },
+                    ]
+                ))
+            );
+        }
+
+        #[test]
+        fn parse_parameters_separated_by_commas() {
+            assert_eq!(
+                parameters.parse_peek("{ minLength = \"1\", maxLength = \"2\" }"),
+                Ok((
+                    "",
+                    vec![
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "minLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "1".into(),
+                        },
+                        Parameter {
+                            name: Name {
+                                prefix: None,
+                                local: Identifier {
+                                    component: "maxLength".into(),
+                                    sub_components: vec![],
+                                },
+                            },
+                            value: "2".into(),
+                        },
+                    ]
+                ))
+            );
+        }
+
+        #[test]
+        fn fail_on_leading_comma() {
+            assert!(parameters.parse_peek("{ , minLength = \"1\" }").is_err());
+        }
+
+        #[test]
+        fn fail_on_trailing_comma() {
+            assert!(parameters.parse_peek("{ minLength = \"1\", }").is_err());
+        }
+
+        #[test]
+        fn fail_on_consecutive_commas() {
+            assert!(
+                parameters
+                    .parse_peek("{ minLength = \"1\",, maxLength = \"2\" }")
+                    .is_err()
+            );
+        }
     }
 
     mod datatype_name {
@@ -2288,18 +2329,24 @@ mod tests {
 
         #[test]
         fn parse_string() {
-            assert_eq!(datatype_name("string"), Ok(("", DatatypeName::String)));
+            assert_eq!(
+                datatype_name.parse_peek("string"),
+                Ok(("", DatatypeName::String))
+            );
         }
 
         #[test]
         fn parse_token() {
-            assert_eq!(datatype_name("token"), Ok(("", DatatypeName::Token)));
+            assert_eq!(
+                datatype_name.parse_peek("token"),
+                Ok(("", DatatypeName::Token))
+            );
         }
 
         #[test]
         fn parse_colon_name() {
             assert_eq!(
-                datatype_name("xsd:integer"),
+                datatype_name.parse_peek("xsd:integer"),
                 Ok((
                     "",
                     DatatypeName::Name(Name {
@@ -2318,23 +2365,25 @@ mod tests {
 
         #[test]
         fn fail_on_unprefixed_name() {
-            assert!(datatype_name("foo").is_err());
+            assert!(datatype_name.parse_peek("foo").is_err());
         }
     }
 
     mod keyword {
         use super::*;
-        use nom::Parser;
         use pretty_assertions::assert_eq;
 
         #[test]
         fn parse_keyword() {
-            assert_eq!(keyword("element").parse("element "), Ok(("", "element")));
+            assert_eq!(
+                keyword("element").parse_peek("element "),
+                Ok(("", "element"))
+            );
         }
 
         #[test]
         fn fail_if_followed_by_identifier_char() {
-            assert!(keyword("element").parse("elemental").is_err());
+            assert!(keyword("element").parse_peek("elemental").is_err());
         }
     }
 }
