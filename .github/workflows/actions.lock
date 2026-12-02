@@ -19,7 +19,6 @@ workflows:
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/lint.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'bnjbvr/cargo-machete@v0.10.1'
         - 'lycheeverse/lychee-action@v2.9.0'
         - 'streetsidesoftware/cspell-action@v9.3.0'
         - 'swatinem/rust-cache@v2.9.3'
@@ -89,11 +88,6 @@ dependencies:
         repo_id: 496012378
         uses:
             - 'actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
-    'bnjbvr/cargo-machete@v0.10.1':
-        ref: 'v0.10.1'
-        commit: 'sha1-431e75731b681a69a4cfdeb1315b505778bb5c70'
-        owner_id: 1180019
-        repo_id: 420777439
     'codecov/codecov-action@v7.1.1':
         ref: 'v7.1.1'
         commit: 'sha1-303a32d7a59b442fa8d48b6a1cc6825c09c847a5'
