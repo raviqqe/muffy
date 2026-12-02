@@ -1145,6 +1145,99 @@ Schema {
                 Definition(
                     Definition {
                         name: Identifier {
+                            component: "common",
+                            sub_components: [
+                                "attrs",
+                                "other",
+                            ],
+                        },
+                        combine: Some(
+                            Interleave,
+                        ),
+                        pattern: Optional(
+                            Name(
+                                Name {
+                                    prefix: None,
+                                    local: Identifier {
+                                        component: "common",
+                                        sub_components: [
+                                            "attrs",
+                                            "customelementregistry",
+                                        ],
+                                    },
+                                },
+                            ),
+                        ),
+                    },
+                ),
+                Definition(
+                    Definition {
+                        name: Identifier {
+                            component: "common",
+                            sub_components: [
+                                "attrs",
+                                "customelementregistry",
+                            ],
+                        },
+                        combine: None,
+                        pattern: Attribute {
+                            name_class: Name(
+                                Name {
+                                    prefix: None,
+                                    local: Identifier {
+                                        component: "customelementregistry",
+                                        sub_components: [],
+                                    },
+                                },
+                            ),
+                            pattern: Choice(
+                                [
+                                    Value {
+                                        name: Some(
+                                            Name(
+                                                Name {
+                                                    prefix: Some(
+                                                        Identifier {
+                                                            component: "w",
+                                                            sub_components: [],
+                                                        },
+                                                    ),
+                                                    local: Identifier {
+                                                        component: "string",
+                                                        sub_components: [],
+                                                    },
+                                                },
+                                            ),
+                                        ),
+                                        value: "customelementregistry",
+                                    },
+                                    Value {
+                                        name: Some(
+                                            Name(
+                                                Name {
+                                                    prefix: Some(
+                                                        Identifier {
+                                                            component: "w",
+                                                            sub_components: [],
+                                                        },
+                                                    ),
+                                                    local: Identifier {
+                                                        component: "string",
+                                                        sub_components: [],
+                                                    },
+                                                },
+                                            ),
+                                        ),
+                                        value: "",
+                                    },
+                                ],
+                            ),
+                        },
+                    },
+                ),
+                Definition(
+                    Definition {
+                        name: Identifier {
                             component: "slot",
                             sub_components: [
                                 "elem",

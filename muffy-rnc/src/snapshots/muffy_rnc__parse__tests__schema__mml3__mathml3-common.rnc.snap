@@ -1183,12 +1183,22 @@ Schema {
                                     },
                                 },
                             ),
-                            pattern: Value {
-                                name: Some(
-                                    String,
-                                ),
-                                value: "SVG1.1",
-                            },
+                            pattern: Choice(
+                                [
+                                    Value {
+                                        name: Some(
+                                            String,
+                                        ),
+                                        value: "SVG1.1",
+                                    },
+                                    Value {
+                                        name: Some(
+                                            String,
+                                        ),
+                                        value: "image/svg+xml",
+                                    },
+                                ],
+                            ),
                         },
                     },
                 ),
@@ -1312,6 +1322,24 @@ Schema {
                                             String,
                                         ),
                                         value: "MathML-Presentation",
+                                    },
+                                    Value {
+                                        name: Some(
+                                            String,
+                                        ),
+                                        value: "application/mathml+xml",
+                                    },
+                                    Value {
+                                        name: Some(
+                                            String,
+                                        ),
+                                        value: "application/mathml-content+xml",
+                                    },
+                                    Value {
+                                        name: Some(
+                                            String,
+                                        ),
+                                        value: "application/mathml-presentation+xml",
                                     },
                                 ],
                             ),
