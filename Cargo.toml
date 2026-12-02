@@ -11,6 +11,10 @@ license = "MIT"
 keywords = ["web"]
 categories = ["command-line-utilities", "development-tools"]
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"
+
 [workspace.lints.clippy]
 alloc_instead_of_core = "deny"
 cargo = "deny"
