@@ -15,12 +15,10 @@ use std::{
 /// A file system.
 #[async_trait]
 pub trait FileSystem: Send + Sync {
-    /// Returns a canonical path with symbolic links resolved, or nothing if a
-    /// file does not exist.
+    /// Returns a canonical path of a file.
     async fn canonicalize(&self, path: &Path) -> Result<Option<PathBuf>, io::Error>;
 
-    /// Returns a file type following symbolic links, or nothing if a file does
-    /// not exist.
+    /// Returns a type of a file following symbolic links.
     async fn file_type(&self, path: &Path) -> Result<Option<FileType>, io::Error>;
 
     /// Reads a file.

@@ -1545,8 +1545,8 @@ mod tests {
         use super::*;
         use pretty_assertions::assert_eq;
 
-        fn resolve(roots: Option<HashSet<String>>) -> Option<HashSet<String>> {
-            SerializableConfig {
+        fn resolve(roots: Option<HashSet<String>>) -> Result<Option<HashSet<String>>, ConfigError> {
+            Ok(SerializableConfig {
                 extend: None,
                 concurrency: None,
                 cache: None,
@@ -1560,28 +1560,30 @@ mod tests {
                 )]
                 .into(),
             }
-            .resolve_roots(Path::new("/bar"))
-            .unwrap()
+            .resolve_roots(Path::new("/bar"))?
             .sites
             .remove("foo")
             .unwrap()
-            .roots
+            .roots)
         }
 
         #[test]
         fn resolve_no_root() {
-            assert_eq!(resolve(None), None);
+            assert_eq!(resolve(None).unwrap(), None);
         }
 
         #[test]
         fn resolve_empty_roots() {
-            assert_eq!(resolve(Some(Default::default())), Some(Default::default()));
+            assert_eq!(
+                resolve(Some(Default::default())).unwrap(),
+                Some(Default::default())
+            );
         }
 
         #[test]
         fn resolve_url() {
             assert_eq!(
-                resolve(Some(["https://foo.com".to_owned()].into())),
+                resolve(Some(["https://foo.com".to_owned()].into())).unwrap(),
                 Some(["https://foo.com/".to_owned()].into())
             );
         }
@@ -1589,7 +1591,7 @@ mod tests {
         #[test]
         fn resolve_path() {
             assert_eq!(
-                resolve(Some(["foo.md".to_owned()].into())),
+                resolve(Some(["foo.md".to_owned()].into())).unwrap(),
                 Some(["file:///bar/foo.md".to_owned()].into())
             );
         }
@@ -1599,7 +1601,8 @@ mod tests {
             assert_eq!(
                 resolve(Some(
                     ["https://foo.com/".to_owned(), "foo.md".to_owned()].into()
-                )),
+                ))
+                .unwrap(),
                 Some(
                     [
                         "https://foo.com/".to_owned(),
@@ -1613,21 +1616,7 @@ mod tests {
         #[test]
         fn resolve_invalid_url() {
             assert!(matches!(
-                SerializableConfig {
-                    extend: None,
-                    concurrency: None,
-                    cache: None,
-                    rate_limit: None,
-                    sites: [(
-                        "foo".to_owned(),
-                        SiteConfig {
-                            roots: Some(["https://".to_owned()].into()),
-                            ..Default::default()
-                        },
-                    )]
-                    .into(),
-                }
-                .resolve_roots(Path::new("/bar")),
+                resolve(Some(["https://".to_owned()].into())),
                 Err(ConfigError::UrlParse(url::ParseError::EmptyHost))
             ));
         }

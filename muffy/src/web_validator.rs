@@ -118,9 +118,12 @@ impl WebValidator {
         context: Arc<Context>,
         url: String,
     ) -> Result<ItemOutput, ItemError> {
-        match Url::parse(&url)? {
-            url if url.scheme() == FILE_SCHEME => self.validate_file_link(context, url, None).await,
-            _ => self.validate_link(context, url, None).await,
+        let url = Url::parse(&url)?;
+
+        if url.scheme() == FILE_SCHEME {
+            self.validate_file_link(context, url, None).await
+        } else {
+            self.validate_link(context, url.into(), None).await
         }
     }
 

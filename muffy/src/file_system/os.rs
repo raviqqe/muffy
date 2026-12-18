@@ -54,6 +54,8 @@ fn ignore_missing_file<T>(result: Result<T, io::Error>) -> Result<Option<T>, io:
 mod tests {
     use super::*;
     use tempfile::tempdir;
+    #[cfg(unix)]
+    use tokio::fs::symlink;
     use tokio::fs::write;
 
     #[tokio::test]
@@ -80,7 +82,7 @@ mod tests {
         let link = directory.path().join("bar.md");
 
         write(&file, "").await.unwrap();
-        tokio::fs::symlink(&file, &link).await.unwrap();
+        symlink(&file, &link).await.unwrap();
 
         assert_eq!(
             OsFileSystem::new().canonicalize(&link).await.unwrap(),
@@ -118,7 +120,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_file() {
+    async fn get_type_of_file() {
         let directory = tempdir().unwrap();
         let file = directory.path().join("foo.md");
 
@@ -131,7 +133,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_directory() {
+    async fn get_type_of_directory() {
         let directory = tempdir().unwrap();
 
         assert_eq!(
@@ -145,11 +147,11 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn check_symbolic_link_to_directory() {
+    async fn get_type_of_symbolic_link_to_directory() {
         let directory = tempdir().unwrap();
         let link = directory.path().join("foo");
 
-        tokio::fs::symlink(directory.path(), &link).await.unwrap();
+        symlink(directory.path(), &link).await.unwrap();
 
         assert_eq!(
             OsFileSystem::new().file_type(&link).await.unwrap(),
@@ -159,7 +161,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn check_device() {
+    async fn get_type_of_device() {
         assert_eq!(
             OsFileSystem::new()
                 .file_type(Path::new("/dev/null"))
@@ -170,7 +172,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_missing_file() {
+    async fn get_type_of_missing_file() {
         let directory = tempdir().unwrap();
 
         assert_eq!(
@@ -183,7 +185,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_file_in_file() {
+    async fn get_type_of_file_in_file() {
         let directory = tempdir().unwrap();
         let file = directory.path().join("foo.md");
 
@@ -216,7 +218,7 @@ mod tests {
         let link = directory.path().join("bar.md");
 
         write(&file, "foo").await.unwrap();
-        tokio::fs::symlink(&file, &link).await.unwrap();
+        symlink(&file, &link).await.unwrap();
 
         assert_eq!(OsFileSystem::new().read(&link).await.unwrap(), b"foo");
     }

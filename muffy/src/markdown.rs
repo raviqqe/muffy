@@ -62,6 +62,7 @@ pub fn render(source: &str) -> String {
 
     let mut html = String::new();
     format_html(root, &options, &mut html).unwrap();
+
     html
 }
 
@@ -498,7 +499,7 @@ mod tests {
         }
 
         #[test]
-        fn skip_empty_heading() {
+        fn skip_empty_heading_in_numbering() {
             assert_eq!(
                 collect_anchors(indoc! {"
                     #

@@ -206,12 +206,17 @@ mod tests {
                 .roots()
                 .sorted()
                 .collect::<Vec<_>>(),
-            [
-                directory.join("baz.md"),
-                directory.join("foo.md"),
-                sub_directory.join("bar.md")
+            vec![
+                Url::from_file_path(directory.join("baz.md"))
+                    .unwrap()
+                    .as_str(),
+                Url::from_file_path(directory.join("foo.md"))
+                    .unwrap()
+                    .as_str(),
+                Url::from_file_path(sub_directory.join("bar.md"))
+                    .unwrap()
+                    .as_str(),
             ]
-            .map(|path| Url::from_file_path(path).unwrap().to_string())
         );
     }
 
