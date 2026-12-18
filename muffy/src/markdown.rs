@@ -674,7 +674,7 @@ mod tests {
         }
 
         #[test]
-        fn collect_anchor_of_image_heading() {
+        fn number_image_heading() {
             assert_eq!(
                 collect_anchors(indoc! {"
                     # ![foo](foo.png)

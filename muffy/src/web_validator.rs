@@ -7005,22 +7005,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_circular_symbolic_links() {
-            let mut documents = validate_files(&[
-                ("/foo/README.md", "[bar](bar.md)".into()),
-                ("/foo/bar.md", StubEntry::SymbolicLink("baz.md".into())),
-                ("/foo/baz.md", StubEntry::SymbolicLink("bar.md".into())),
-            ])
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Err("too many symbolic links".into())])]
-            );
-        }
-
-        #[tokio::test]
         async fn validate_link_outside_repository_with_encoded_slashes() {
             let mut documents = validate_files(&[
                 ("/foo/.git/HEAD", ""),
@@ -7049,6 +7033,22 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [(ROOT.into(), vec![Err("repository not found".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_circular_symbolic_links() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.md)".into()),
+                ("/foo/bar.md", StubEntry::SymbolicLink("baz.md".into())),
+                ("/foo/baz.md", StubEntry::SymbolicLink("bar.md".into())),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Err("too many symbolic links".into())])]
             );
         }
 
