@@ -16,6 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
+use tokio::fs::canonicalize;
 use url::{ParseError, Url};
 
 /// Default accepted URL schemes.
@@ -28,6 +29,7 @@ pub const DEFAULT_MAX_REDIRECTS: usize = 16;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const DEFAULT_MINIMUM_CONCURRENCY: usize = 256;
+const FILE_SCHEME: &str = "file";
 
 /// Returns a default concurrency.
 pub fn default_concurrency() -> usize {
@@ -37,16 +39,34 @@ pub fn default_concurrency() -> usize {
 }
 
 /// Parses a root as a URL or a file path relative to a directory.
-pub fn parse_root(root: &str, directory: &Path) -> Result<Url, ParseError> {
-    match Url::parse(root) {
+///
+/// It also resolves symbolic links in paths of existing local files.
+pub async fn parse_root(root: &str, directory: &Path) -> Result<Url, ParseError> {
+    let mut url = match Url::parse(root) {
         // We parse a file URL again to normalize parent directories in it.
         Err(ParseError::RelativeUrlWithoutBase) => Url::parse(
             Url::from_file_path(directory.join(root))
                 .map_err(|()| ParseError::RelativeUrlWithoutBase)?
                 .as_str(),
-        ),
-        result => result,
+        )?,
+        result => result?,
+    };
+
+    // We identify local files by their real paths. We keep paths we cannot
+    // resolve so that validation reports them.
+    if url.scheme() == FILE_SCHEME
+        && let Ok(path) = url.to_file_path()
+        && let Ok(path) = canonicalize(path).await
+        && let Ok(other) = if url.path().ends_with('/') {
+            Url::from_directory_path(path)
+        } else {
+            Url::from_file_path(path)
+        }
+    {
+        url.set_path(other.path());
     }
+
+    Ok(url)
 }
 
 /// A validation configuration.
@@ -863,93 +883,177 @@ mod tests {
     mod parse_root {
         use super::*;
         use pretty_assertions::assert_eq;
+        use tempfile::tempdir;
+        #[cfg(unix)]
+        use tokio::fs::symlink;
+        use tokio::fs::{create_dir_all, write};
 
-        #[test]
-        fn parse_url() {
+        #[tokio::test]
+        async fn parse_url() {
             assert_eq!(
                 parse_root("https://foo.com", Path::new("/bar"))
+                    .await
                     .unwrap()
                     .as_str(),
                 "https://foo.com/"
             );
         }
 
-        #[test]
-        fn parse_file_url() {
+        #[tokio::test]
+        async fn parse_file_url() {
             assert_eq!(
                 parse_root("file:///foo.md", Path::new("/bar"))
+                    .await
                     .unwrap()
                     .as_str(),
                 "file:///foo.md"
             );
         }
 
-        #[test]
-        fn parse_relative_path() {
+        #[tokio::test]
+        async fn parse_relative_path() {
             assert_eq!(
-                parse_root("foo.md", Path::new("/bar")).unwrap().as_str(),
+                parse_root("foo.md", Path::new("/bar"))
+                    .await
+                    .unwrap()
+                    .as_str(),
                 "file:///bar/foo.md"
             );
         }
 
-        #[test]
-        fn parse_relative_path_in_directory() {
+        #[tokio::test]
+        async fn parse_relative_path_in_directory() {
             assert_eq!(
                 parse_root("foo/bar.md", Path::new("/baz"))
+                    .await
                     .unwrap()
                     .as_str(),
                 "file:///baz/foo/bar.md"
             );
         }
 
-        #[test]
-        fn parse_relative_path_with_current_directory() {
+        #[tokio::test]
+        async fn parse_relative_path_with_current_directory() {
             assert_eq!(
-                parse_root("./foo.md", Path::new("/bar")).unwrap().as_str(),
-                "file:///bar/foo.md"
-            );
-        }
-
-        #[test]
-        fn parse_relative_path_with_parent_directory() {
-            assert_eq!(
-                parse_root("../foo.md", Path::new("/bar/baz"))
+                parse_root("./foo.md", Path::new("/bar"))
+                    .await
                     .unwrap()
                     .as_str(),
                 "file:///bar/foo.md"
             );
         }
 
-        #[test]
-        fn parse_absolute_path() {
+        #[tokio::test]
+        async fn parse_relative_path_with_parent_directory() {
             assert_eq!(
-                parse_root("/foo.md", Path::new("/bar")).unwrap().as_str(),
+                parse_root("../foo.md", Path::new("/bar/baz"))
+                    .await
+                    .unwrap()
+                    .as_str(),
+                "file:///bar/foo.md"
+            );
+        }
+
+        #[tokio::test]
+        async fn parse_absolute_path() {
+            assert_eq!(
+                parse_root("/foo.md", Path::new("/bar"))
+                    .await
+                    .unwrap()
+                    .as_str(),
                 "file:///foo.md"
             );
         }
 
-        #[test]
-        fn parse_path_with_special_characters() {
+        #[tokio::test]
+        async fn parse_path_with_special_characters() {
             assert_eq!(
                 parse_root("foo bar#baz?%.md", Path::new("/bar"))
+                    .await
                     .unwrap()
                     .as_str(),
                 "file:///bar/foo%20bar%23baz%3F%25.md"
             );
         }
 
-        #[test]
-        fn parse_relative_path_in_relative_directory() {
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn resolve_symbolic_link() {
+            let directory = tempdir().unwrap();
+            let directory = canonicalize(directory.path()).await.unwrap();
+
+            create_dir_all(directory.join("foo")).await.unwrap();
+            write(directory.join("foo/bar.md"), "").await.unwrap();
+            symlink("foo", directory.join("baz")).await.unwrap();
+
             assert_eq!(
-                parse_root("foo.md", Path::new("bar")),
+                parse_root("baz/bar.md", &directory).await.unwrap(),
+                Url::from_file_path(directory.join("foo/bar.md")).unwrap()
+            );
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn resolve_symbolic_link_in_file_url() {
+            let directory = tempdir().unwrap();
+            let directory = canonicalize(directory.path()).await.unwrap();
+
+            create_dir_all(directory.join("foo")).await.unwrap();
+            write(directory.join("foo/bar.md"), "").await.unwrap();
+            symlink("foo", directory.join("baz")).await.unwrap();
+
+            assert_eq!(
+                parse_root(
+                    &format!(
+                        "{}#qux",
+                        Url::from_file_path(directory.join("baz/bar.md")).unwrap()
+                    ),
+                    Path::new("/"),
+                )
+                .await
+                .unwrap()
+                .as_str(),
+                format!(
+                    "{}#qux",
+                    Url::from_file_path(directory.join("foo/bar.md")).unwrap()
+                )
+            );
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn resolve_symbolic_link_to_directory_in_file_url() {
+            let directory = tempdir().unwrap();
+            let directory = canonicalize(directory.path()).await.unwrap();
+
+            create_dir_all(directory.join("foo")).await.unwrap();
+            symlink("foo", directory.join("bar")).await.unwrap();
+
+            assert_eq!(
+                parse_root(
+                    Url::from_directory_path(directory.join("bar"))
+                        .unwrap()
+                        .as_str(),
+                    Path::new("/"),
+                )
+                .await
+                .unwrap(),
+                Url::from_directory_path(directory.join("foo")).unwrap()
+            );
+        }
+
+        #[tokio::test]
+        async fn parse_relative_path_in_relative_directory() {
+            assert_eq!(
+                parse_root("foo.md", Path::new("bar")).await,
                 Err(ParseError::RelativeUrlWithoutBase)
             );
         }
 
-        #[test]
-        fn parse_invalid_url() {
+        #[tokio::test]
+        async fn parse_invalid_url() {
             assert_eq!(
-                parse_root("https://", Path::new("/bar")),
+                parse_root("https://", Path::new("/bar")).await,
                 Err(ParseError::EmptyHost)
             );
         }

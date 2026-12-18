@@ -5,7 +5,7 @@ use core::{error::Error, str::FromStr};
 use dirs::cache_dir;
 use duration_string::DurationString;
 use fjall::Database;
-use futures::StreamExt;
+use futures::{StreamExt, future::try_join_all};
 use http::{HeaderName, HeaderValue, StatusCode};
 use itertools::Itertools;
 use muffy::{
@@ -219,7 +219,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
         Command::CheckSite(sub_arguments) => {
             run_config(
-                &compile_check_site_config(&sub_arguments, &current_dir()?)?,
+                &compile_check_site_config(&sub_arguments, &current_dir()?).await?,
                 format,
                 verbose,
             )
@@ -357,15 +357,17 @@ async fn initialize_config(directory: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn compile_check_site_config(
+async fn compile_check_site_config(
     arguments: &CheckSiteArguments,
     directory: &Path,
 ) -> Result<Config, Box<dyn Error>> {
-    let roots = arguments
-        .url
-        .iter()
-        .map(|url| muffy::parse_root(url, directory))
-        .collect::<Result<Vec<_>, _>>()?;
+    let roots = try_join_all(
+        arguments
+            .url
+            .iter()
+            .map(|url| muffy::parse_root(url, directory)),
+    )
+    .await?;
     let site = SiteConfig::default()
         .set_cache(
             CacheConfig::default()
@@ -589,8 +591,8 @@ mod tests {
         assert!(arguments.experimental_validation);
     }
 
-    #[test]
-    fn compile_check_site_config_with_url() {
+    #[tokio::test]
+    async fn compile_check_site_config_with_url() {
         let Command::CheckSite(arguments) =
             Arguments::parse_from(["command", "check-site", "https://foo.com"])
                 .command
@@ -599,7 +601,9 @@ mod tests {
             panic!()
         };
 
-        let config = compile_check_site_config(&arguments, Path::new("/bar")).unwrap();
+        let config = compile_check_site_config(&arguments, Path::new("/bar"))
+            .await
+            .unwrap();
 
         assert_eq!(config.roots().collect::<Vec<_>>(), vec!["https://foo.com/"]);
         assert!(
@@ -609,8 +613,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compile_check_site_config_with_file() {
+    #[tokio::test]
+    async fn compile_check_site_config_with_file() {
         let Command::CheckSite(arguments) =
             Arguments::parse_from(["command", "check-site", "foo.md"])
                 .command
@@ -619,7 +623,9 @@ mod tests {
             panic!()
         };
 
-        let config = compile_check_site_config(&arguments, Path::new("/bar")).unwrap();
+        let config = compile_check_site_config(&arguments, Path::new("/bar"))
+            .await
+            .unwrap();
 
         assert_eq!(
             config.roots().collect::<Vec<_>>(),
@@ -632,8 +638,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compile_check_site_config_with_url_and_file() {
+    #[tokio::test]
+    async fn compile_check_site_config_with_url_and_file() {
         let Command::CheckSite(arguments) =
             Arguments::parse_from(["command", "check-site", "https://foo.com", "foo.md"])
                 .command
@@ -644,6 +650,7 @@ mod tests {
 
         assert_eq!(
             compile_check_site_config(&arguments, Path::new("/bar"))
+                .await
                 .unwrap()
                 .roots()
                 .collect::<Vec<_>>(),

@@ -4,6 +4,7 @@ use crate::config::{
 };
 use alloc::{collections::BTreeMap, sync::Arc};
 use duration_string::DurationString;
+use futures::future::try_join_all;
 use http::{HeaderName, HeaderValue, StatusCode};
 use itertools::Itertools;
 use petgraph::{
@@ -54,13 +55,14 @@ impl SerializableConfig {
     }
 
     /// Resolves roots as URLs or file paths relative to a directory.
-    pub fn resolve_roots(self, directory: &Path) -> Result<Self, ConfigError> {
+    pub async fn resolve_roots(self, directory: &Path) -> Result<Self, ConfigError> {
         Ok(Self {
-            sites: self
-                .sites
-                .into_iter()
-                .map(|(name, site)| Ok((name, site.resolve_roots(directory)?)))
-                .collect::<Result<_, ConfigError>>()?,
+            sites: try_join_all(self.sites.into_iter().map(|(name, site)| async move {
+                Ok::<_, ConfigError>((name, site.resolve_roots(directory).await?))
+            }))
+            .await?
+            .into_iter()
+            .collect(),
             ..self
         })
     }
@@ -128,17 +130,19 @@ struct SiteConfig {
 }
 
 impl SiteConfig {
-    fn resolve_roots(self, directory: &Path) -> Result<Self, ConfigError> {
+    async fn resolve_roots(self, directory: &Path) -> Result<Self, ConfigError> {
         Ok(Self {
-            roots: self
-                .roots
-                .map(|roots| {
-                    roots
-                        .iter()
-                        .map(|root| Ok(parse_root(root, directory)?.into()))
-                        .collect::<Result<_, ConfigError>>()
-                })
-                .transpose()?,
+            roots: if let Some(roots) = &self.roots {
+                Some(
+                    try_join_all(roots.iter().map(|root| parse_root(root, directory)))
+                        .await?
+                        .into_iter()
+                        .map(String::from)
+                        .collect(),
+                )
+            } else {
+                None
+            },
             ..self
         })
     }
@@ -1545,7 +1549,9 @@ mod tests {
         use super::*;
         use pretty_assertions::assert_eq;
 
-        fn resolve(roots: Option<HashSet<String>>) -> Result<Option<HashSet<String>>, ConfigError> {
+        async fn resolve(
+            roots: Option<HashSet<String>>,
+        ) -> Result<Option<HashSet<String>>, ConfigError> {
             Ok(SerializableConfig {
                 extend: None,
                 concurrency: None,
@@ -1560,48 +1566,52 @@ mod tests {
                 )]
                 .into(),
             }
-            .resolve_roots(Path::new("/bar"))?
+            .resolve_roots(Path::new("/bar"))
+            .await?
             .sites
             .remove("foo")
             .unwrap()
             .roots)
         }
 
-        #[test]
-        fn resolve_no_root() {
-            assert_eq!(resolve(None).unwrap(), None);
+        #[tokio::test]
+        async fn resolve_no_root() {
+            assert_eq!(resolve(None).await.unwrap(), None);
         }
 
-        #[test]
-        fn resolve_empty_roots() {
+        #[tokio::test]
+        async fn resolve_empty_roots() {
             assert_eq!(
-                resolve(Some(Default::default())).unwrap(),
+                resolve(Some(Default::default())).await.unwrap(),
                 Some(Default::default())
             );
         }
 
-        #[test]
-        fn resolve_url() {
+        #[tokio::test]
+        async fn resolve_url() {
             assert_eq!(
-                resolve(Some(["https://foo.com".to_owned()].into())).unwrap(),
+                resolve(Some(["https://foo.com".to_owned()].into()))
+                    .await
+                    .unwrap(),
                 Some(["https://foo.com/".to_owned()].into())
             );
         }
 
-        #[test]
-        fn resolve_path() {
+        #[tokio::test]
+        async fn resolve_path() {
             assert_eq!(
-                resolve(Some(["foo.md".to_owned()].into())).unwrap(),
+                resolve(Some(["foo.md".to_owned()].into())).await.unwrap(),
                 Some(["file:///bar/foo.md".to_owned()].into())
             );
         }
 
-        #[test]
-        fn resolve_url_and_path() {
+        #[tokio::test]
+        async fn resolve_url_and_path() {
             assert_eq!(
                 resolve(Some(
                     ["https://foo.com/".to_owned(), "foo.md".to_owned()].into()
                 ))
+                .await
                 .unwrap(),
                 Some(
                     [
@@ -1613,10 +1623,10 @@ mod tests {
             );
         }
 
-        #[test]
-        fn resolve_invalid_url() {
+        #[tokio::test]
+        async fn resolve_invalid_url() {
             assert!(matches!(
-                resolve(Some(["https://".to_owned()].into())),
+                resolve(Some(["https://".to_owned()].into())).await,
                 Err(ConfigError::UrlParse(url::ParseError::EmptyHost))
             ));
         }

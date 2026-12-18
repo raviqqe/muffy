@@ -35,6 +35,7 @@ pub async fn read_config(path: &Path) -> Result<SerializableConfig, ConfigError>
 async fn read_bare_config(path: &Path) -> Result<SerializableConfig, ConfigError> {
     toml::from_str::<SerializableConfig>(&read_to_string(&path).await?)?
         .resolve_roots(path.parent().unwrap_or_else(|| Path::new(".")))
+        .await
 }
 
 #[cfg(test)]
@@ -45,6 +46,8 @@ mod tests {
     use itertools::Itertools;
     use pretty_assertions::assert_eq;
     use tempfile::tempdir;
+    #[cfg(unix)]
+    use tokio::fs::symlink;
     use tokio::fs::{canonicalize, create_dir_all, write};
     use url::Url;
 
@@ -253,6 +256,35 @@ mod tests {
                 .as_str()
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolve_root_with_symbolic_link() {
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let file = directory.join("muffy.toml");
+
+        create_dir_all(directory.join("foo")).await.unwrap();
+        write(directory.join("foo/README.md"), "").await.unwrap();
+        symlink("foo", directory.join("bar")).await.unwrap();
+        write(
+            &file,
+            indoc! {r#"
+                [sites.default]
+                recurse = true
+                roots = ["bar/README.md"]
+                ignored_fragments = ["baz"]
+            "#},
+        )
+        .await
+        .unwrap();
+
+        let config = compile_config(read_config(&file).await.unwrap()).unwrap();
+        let url = Url::from_file_path(directory.join("foo/README.md")).unwrap();
+
+        assert_eq!(config.roots().collect::<Vec<_>>(), vec![url.as_str()]);
+        assert_eq!(config.site(&url).ignored_fragments().len(), 1);
     }
 
     #[tokio::test]

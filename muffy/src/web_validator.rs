@@ -413,7 +413,7 @@ impl WebValidator {
         if let Some(fragment) = url.fragment()
             && !context
                 .config()
-                .site(&Self::convert_file_path(&path)?)
+                .site(response.url())
                 .ignored_fragments()
                 .iter()
                 .any(|pattern| pattern.is_match(fragment))
@@ -6327,7 +6327,7 @@ mod tests {
                     [(
                         "".into(),
                         [(
-                            "/foo/bar.md".into(),
+                            "/foo/baz.md".into(),
                             SiteConfig::default()
                                 .set_ignored_fragments(vec![Regex::new("^(?:qux)$").unwrap()])
                                 .into(),
