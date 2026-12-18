@@ -28,8 +28,8 @@ pub const DEFAULT_MAX_REDIRECTS: usize = 16;
 /// A default HTTP timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(crate) const FILE_SCHEME: &str = "file";
 const DEFAULT_MINIMUM_CONCURRENCY: usize = 256;
-const FILE_SCHEME: &str = "file";
 
 /// Returns a default concurrency.
 pub fn default_concurrency() -> usize {
@@ -57,13 +57,13 @@ pub async fn parse_root(root: &str, directory: &Path) -> Result<Url, ParseError>
     if url.scheme() == FILE_SCHEME
         && let Ok(path) = url.to_file_path()
         && let Ok(path) = canonicalize(path).await
-        && let Ok(other) = if url.path().ends_with('/') {
+        && let Ok(canonical_url) = if url.path().ends_with('/') {
             Url::from_directory_path(path)
         } else {
             Url::from_file_path(path)
         }
     {
-        url.set_path(other.path());
+        url.set_path(canonical_url.path());
     }
 
     Ok(url)

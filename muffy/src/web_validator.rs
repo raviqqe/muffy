@@ -2,7 +2,7 @@ mod context;
 
 use self::context::Context;
 use crate::{
-    config::Config,
+    config::{Config, FILE_SCHEME},
     document_output::DocumentOutput,
     document_parser::DocumentParser,
     document_type::DocumentType,
@@ -44,7 +44,6 @@ const JOB_CAPACITY: usize = 1 << 16;
 const JOB_COMPLETION_BUFFER: usize = 1 << 8;
 
 const DATA_SCHEME: &str = "data";
-const FILE_SCHEME: &str = "file";
 const DOCUMENT_SCHEMES: &[&str] = &[FILE_SCHEME, "http", "https"];
 const REPOSITORY_DIRECTORY: &str = ".git";
 const SVG_MEDIA_TYPE: &str = "image/svg+xml";
