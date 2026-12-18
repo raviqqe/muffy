@@ -1,7 +1,10 @@
-use super::FileSystem;
+use super::{FileSystem, FileType};
 use async_trait::async_trait;
-use std::{io, path::Path};
-use tokio::fs::{read, try_exists};
+use std::{
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+};
+use tokio::fs::{canonicalize, metadata, read};
 
 /// A file system backed by an operating system.
 #[derive(Debug, Default)]
@@ -16,8 +19,20 @@ impl OsFileSystem {
 
 #[async_trait]
 impl FileSystem for OsFileSystem {
-    async fn exists(&self, path: &Path) -> Result<bool, io::Error> {
-        try_exists(path).await
+    async fn canonicalize(&self, path: &Path) -> Result<Option<PathBuf>, io::Error> {
+        ignore_missing_file(canonicalize(path).await)
+    }
+
+    async fn file_type(&self, path: &Path) -> Result<Option<FileType>, io::Error> {
+        Ok(ignore_missing_file(metadata(path).await)?.map(|metadata| {
+            if metadata.is_dir() {
+                FileType::Directory
+            } else if metadata.is_file() {
+                FileType::File
+            } else {
+                FileType::Other
+            }
+        }))
     }
 
     async fn read(&self, path: &Path) -> Result<Vec<u8>, io::Error> {
@@ -25,12 +40,82 @@ impl FileSystem for OsFileSystem {
     }
 }
 
+fn ignore_missing_file<T>(result: Result<T, io::Error>) -> Result<Option<T>, io::Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::ErrorKind;
     use tempfile::tempdir;
     use tokio::fs::write;
+
+    #[tokio::test]
+    async fn canonicalize_file() {
+        let directory = tempdir().unwrap();
+        let file = directory.path().join("foo.md");
+
+        write(&file, "").await.unwrap();
+
+        assert_eq!(
+            OsFileSystem::new()
+                .canonicalize(&directory.path().join(".").join("foo.md"))
+                .await
+                .unwrap(),
+            Some(canonicalize(&file).await.unwrap())
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn canonicalize_symbolic_link() {
+        let directory = tempdir().unwrap();
+        let file = directory.path().join("foo.md");
+        let link = directory.path().join("bar.md");
+
+        write(&file, "").await.unwrap();
+        tokio::fs::symlink(&file, &link).await.unwrap();
+
+        assert_eq!(
+            OsFileSystem::new().canonicalize(&link).await.unwrap(),
+            Some(canonicalize(&file).await.unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn canonicalize_missing_file() {
+        let directory = tempdir().unwrap();
+
+        assert_eq!(
+            OsFileSystem::new()
+                .canonicalize(&directory.path().join("foo.md"))
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn canonicalize_file_in_file() {
+        let directory = tempdir().unwrap();
+        let file = directory.path().join("foo.md");
+
+        write(&file, "").await.unwrap();
+
+        assert_eq!(
+            OsFileSystem::new()
+                .canonicalize(&file.join("bar.md"))
+                .await
+                .unwrap(),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn check_file() {
@@ -39,25 +124,77 @@ mod tests {
 
         write(&file, "foo").await.unwrap();
 
-        assert!(OsFileSystem::new().exists(&file).await.unwrap());
+        assert_eq!(
+            OsFileSystem::new().file_type(&file).await.unwrap(),
+            Some(FileType::File)
+        );
     }
 
     #[tokio::test]
     async fn check_directory() {
         let directory = tempdir().unwrap();
 
-        assert!(OsFileSystem::new().exists(directory.path()).await.unwrap());
+        assert_eq!(
+            OsFileSystem::new()
+                .file_type(directory.path())
+                .await
+                .unwrap(),
+            Some(FileType::Directory)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_symbolic_link_to_directory() {
+        let directory = tempdir().unwrap();
+        let link = directory.path().join("foo");
+
+        tokio::fs::symlink(directory.path(), &link).await.unwrap();
+
+        assert_eq!(
+            OsFileSystem::new().file_type(&link).await.unwrap(),
+            Some(FileType::Directory)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_device() {
+        assert_eq!(
+            OsFileSystem::new()
+                .file_type(Path::new("/dev/null"))
+                .await
+                .unwrap(),
+            Some(FileType::Other)
+        );
     }
 
     #[tokio::test]
     async fn check_missing_file() {
         let directory = tempdir().unwrap();
 
-        assert!(
-            !OsFileSystem::new()
-                .exists(&directory.path().join("foo.md"))
+        assert_eq!(
+            OsFileSystem::new()
+                .file_type(&directory.path().join("foo.md"))
                 .await
-                .unwrap()
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn check_file_in_file() {
+        let directory = tempdir().unwrap();
+        let file = directory.path().join("foo.md");
+
+        write(&file, "").await.unwrap();
+
+        assert_eq!(
+            OsFileSystem::new()
+                .file_type(&file.join("bar.md"))
+                .await
+                .unwrap(),
+            None
         );
     }
 
@@ -69,6 +206,19 @@ mod tests {
         write(&file, "foo").await.unwrap();
 
         assert_eq!(OsFileSystem::new().read(&file).await.unwrap(), b"foo");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_symbolic_link() {
+        let directory = tempdir().unwrap();
+        let file = directory.path().join("foo.md");
+        let link = directory.path().join("bar.md");
+
+        write(&file, "foo").await.unwrap();
+        tokio::fs::symlink(&file, &link).await.unwrap();
+
+        assert_eq!(OsFileSystem::new().read(&link).await.unwrap(), b"foo");
     }
 
     #[tokio::test]

@@ -30,7 +30,7 @@ pub use self::{
     document_output::DocumentOutput,
     document_parser::DocumentParser,
     error::{Error, ItemError},
-    file_system::{FileSystem, OsFileSystem},
+    file_system::{FileSystem, FileType, OsFileSystem},
     http_client::{BareHttpClient, HttpClient, ReqwestHttpClient},
     metrics::Metrics,
     rate_limiter::RateLimiter,

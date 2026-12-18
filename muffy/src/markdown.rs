@@ -1,4 +1,8 @@
-use comrak::{Options, markdown_to_html};
+use comrak::{
+    Arena, Options, format_html,
+    nodes::{NodeHtmlBlock, NodeValue},
+    parse_document,
+};
 use muffy_document::document::{Document, Element, Node};
 use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
@@ -6,11 +10,33 @@ use std::{collections::HashMap, sync::LazyLock};
 pub const EXTENSIONS: &[&str] = &["markdown", "md", "mdown", "mkdn"];
 pub const MEDIA_TYPE: &str = "text/markdown";
 
+// GitHub filters these tags, which would otherwise hide the rest of documents.
+const FILTERED_TAGS: &[&str] = &[
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+    "script",
+    "style",
+    "template",
+    "textarea",
+    "title",
+    "xmp",
+];
 const FRONT_MATTER_DELIMITER: &str = "---";
 const HEADING_ELEMENTS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
 
-static ANCHOR_IGNORED_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}\p{Alphabetic} -]").unwrap());
+static ANCHOR_IGNORED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}\p{Alphabetic}\p{Join_Control} -]").unwrap()
+});
+static FILTERED_TAG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)<(/?({})([\t\n\x0B\x0C\r >]|/>))",
+        FILTERED_TAGS.join("|")
+    ))
+    .unwrap()
+});
 
 /// Renders a GitHub Flavored Markdown document into HTML.
 pub fn render(source: &str) -> String {
@@ -23,7 +49,20 @@ pub fn render(source: &str) -> String {
     options.extension.table = true;
     options.render.r#unsafe = true;
 
-    markdown_to_html(source, &options)
+    let arena = Arena::new();
+    let root = parse_document(&arena, source, &options);
+
+    for node in root.descendants() {
+        if let NodeValue::HtmlBlock(NodeHtmlBlock { literal, .. })
+        | NodeValue::HtmlInline(literal) = &mut node.data_mut().value
+        {
+            *literal = FILTERED_TAG_PATTERN.replace_all(literal, "&lt;$1").into();
+        }
+    }
+
+    let mut html = String::new();
+    format_html(root, &options, &mut html).unwrap();
+    html
 }
 
 /// Returns anchors that GitHub generates for headings in a rendered document.
@@ -31,14 +70,15 @@ pub fn anchors(document: &Document) -> impl Iterator<Item = String> {
     document
         .children()
         .flat_map(collect_headings)
-        .map(|heading| {
+        .map(|heading| heading.children().map(collect_text).collect::<String>())
+        .filter(|text| !text.is_empty())
+        .map(|text| {
             ANCHOR_IGNORED_PATTERN
                 .replace_all(
-                    &heading
-                        .children()
-                        .map(collect_text)
-                        .collect::<String>()
-                        .to_lowercase(),
+                    &text
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                        .collect::<String>(),
                     "",
                 )
                 .replace(' ', "-")
@@ -178,6 +218,62 @@ mod tests {
         }
 
         #[test]
+        fn filter_tags() {
+            assert_eq!(
+                render(
+                    "foo <iframe> <noembed> <noframes> <noscript> <plaintext> <script> <style> \
+                     <template> <textarea> <title> <xmp>"
+                ),
+                "<p>foo &lt;iframe> &lt;noembed> &lt;noframes> &lt;noscript> &lt;plaintext> \
+                 &lt;script> &lt;style> &lt;template> &lt;textarea> &lt;title> &lt;xmp></p>\n"
+            );
+        }
+
+        #[test]
+        fn filter_closing_tag() {
+            assert_eq!(render("foo </style>"), "<p>foo &lt;/style></p>\n");
+        }
+
+        #[test]
+        fn filter_upper_case_tag() {
+            assert_eq!(render("foo <STYLE>"), "<p>foo &lt;STYLE></p>\n");
+        }
+
+        #[test]
+        fn filter_tag_with_attribute() {
+            assert_eq!(
+                render(r#"foo <iframe src="bar.html">"#),
+                "<p>foo &lt;iframe src=\"bar.html\"></p>\n"
+            );
+        }
+
+        #[test]
+        fn filter_self_closing_tag() {
+            assert_eq!(render("foo <title/>"), "<p>foo &lt;title/></p>\n");
+        }
+
+        #[test]
+        fn filter_tag_in_html_block() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <style>
+                    </div>
+                "}),
+                indoc! {"
+                    <div>
+                    &lt;style>
+                    </div>
+                "}
+            );
+        }
+
+        #[test]
+        fn keep_tag_with_longer_name() {
+            assert_eq!(render("foo <titles>"), "<p>foo <titles></p>\n");
+        }
+
+        #[test]
         fn skip_link_in_code() {
             assert_eq!(
                 render("`[foo](bar.md)`"),
@@ -265,6 +361,11 @@ mod tests {
         }
 
         #[test]
+        fn convert_upper_case_without_final_sigma() {
+            assert_eq!(collect_anchors("# ΣΑΣ"), ["σασ"]);
+        }
+
+        #[test]
         fn convert_spaces() {
             assert_eq!(collect_anchors("# foo bar  baz"), ["foo-bar--baz"]);
         }
@@ -290,6 +391,14 @@ mod tests {
         #[test]
         fn keep_non_ascii_letter() {
             assert_eq!(collect_anchors("# Café Θ 日本語"), ["café-θ-日本語"]);
+        }
+
+        #[test]
+        fn keep_join_control() {
+            assert_eq!(
+                collect_anchors("# foo\u{200c}bar\u{200d}baz"),
+                ["foo\u{200c}bar\u{200d}baz"]
+            );
         }
 
         #[test]
@@ -385,6 +494,17 @@ mod tests {
                     > - # foo
                 "}),
                 ["foo"]
+            );
+        }
+
+        #[test]
+        fn skip_empty_heading() {
+            assert_eq!(
+                collect_anchors(indoc! {"
+                    #
+                    # !!!
+                "}),
+                [""]
             );
         }
 

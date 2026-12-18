@@ -116,7 +116,7 @@ The patterns are regular expressions that must match full element or attribute n
 
 ## Local Markdown files
 
-The `roots` field of a site also accepts paths of local Markdown files, which are relative to the configuration file that contains them.
+The `roots` field of a site also accepts paths of local Markdown files, which are relative to the configuration file that contains them. As with root URLs, Muffy validates those files only in sites with the `recurse` option enabled.
 
 ```toml
 [sites.documents]
@@ -130,7 +130,7 @@ Muffy checks links in such files and resolves them in the same way as GitHub doe
 - Links starting with `/` are relative to the root directory of a repository, which is the closest ancestor directory that contains a `.git` directory or file.
 - Fragments of links to Markdown files must match anchors of headings, or `id` or `name` attributes of HTML elements in them.
 
-Muffy also validates local Markdown files that those files link to recursively. Markdown files are ones with the `.md`, `.markdown`, `.mdown`, or `.mkdn` extension. For the other local files and directories, Muffy checks only that they exist. Links to files outside the repository are errors.
+Muffy also validates local Markdown files that those files link to recursively. Markdown files are regular files with the `.md`, `.markdown`, `.mdown`, or `.mkdn` extension. For the other local files, such as directories, Muffy checks only that they exist. Links to files outside the repository are errors, including ones through symbolic links.
 
 Only relative links and links starting with `/` in local Markdown files can refer to local files. Links with the `file` scheme are always errors in any document, including local Markdown files.
 
