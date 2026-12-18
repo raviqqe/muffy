@@ -2750,7 +2750,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn validate_file_link() {
+    async fn validate_link_with_file_scheme() {
         let url = Url::parse("https://foo.com").unwrap();
         let site = SiteConfig::default()
             .set_scheme(SchemeConfig::new(["file".into(), "https".into()].into()));
@@ -2815,7 +2815,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn validate_ignored_file_link() {
+    async fn validate_ignored_link_with_file_scheme() {
         let url = Url::parse("https://foo.com").unwrap();
         let mut documents = WebValidator::new(
             HttpClient::new(
@@ -2987,44 +2987,6 @@ mod tests {
             assert_eq!(
                 collect_metrics(&mut documents).await,
                 (Metrics::new(2, 0), Metrics::new(1, 0))
-            );
-        }
-
-        #[tokio::test]
-        async fn validate_file_url() {
-            let mut documents = validate(
-                StubHttpClient::new(
-                    [
-                        build_stub_response(
-                            "https://foo.com/robots.txt",
-                            StatusCode::OK,
-                            Default::default(),
-                            Default::default(),
-                        ),
-                        build_stub_response(
-                            "https://foo.com",
-                            StatusCode::OK,
-                            build_headers("text/css"),
-                            b"a { background: url(file:///foo/bar.png); }".to_vec(),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
-                "https://foo.com",
-            )
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [
-                    (
-                        "https://foo.com/".into(),
-                        vec![Err("invalid scheme \"file\"".into())]
-                    ),
-                    ("https://foo.com/robots.txt".into(), vec![]),
-                ]
             );
         }
 
@@ -3498,6 +3460,44 @@ mod tests {
                 (Metrics::new(1, 1), Metrics::new(0, 1))
             );
         }
+
+        #[tokio::test]
+        async fn report_file_url() {
+            let mut documents = validate(
+                StubHttpClient::new(
+                    [
+                        build_stub_response(
+                            "https://foo.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_stub_response(
+                            "https://foo.com",
+                            StatusCode::OK,
+                            build_headers("text/css"),
+                            b"a { background: url(file:///foo/bar.png); }".to_vec(),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                "https://foo.com",
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        "https://foo.com/".into(),
+                        vec![Err("invalid scheme \"file\"".into())]
+                    ),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
     }
 
     mod sitemap {
@@ -3848,55 +3848,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_file_link_in_svg() {
-            let mut documents = validate(
-                StubHttpClient::new(
-                    [
-                        build_stub_response(
-                            "https://foo.com/robots.txt",
-                            StatusCode::OK,
-                            Default::default(),
-                            Default::default(),
-                        ),
-                        build_stub_response(
-                            "https://foo.com",
-                            StatusCode::OK,
-                            HeaderMap::from_iter([(
-                                HeaderName::from_static("content-type"),
-                                HeaderValue::from_static("image/svg+xml"),
-                            )]),
-                            indoc!(
-                                r#"
-                                <svg xmlns="http://www.w3.org/2000/svg">
-                                    <a href="file:///foo/bar.md"><rect /></a>
-                                </svg>
-                                "#
-                            )
-                            .as_bytes()
-                            .to_vec(),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
-                "https://foo.com",
-            )
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [
-                    (
-                        "https://foo.com/".into(),
-                        vec![Err("invalid scheme \"file\"".into())]
-                    ),
-                    ("https://foo.com/robots.txt".into(), vec![]),
-                ]
-            );
-        }
-
-        #[tokio::test]
         async fn validate_links_in_svg() {
             let html_headers = HeaderMap::from_iter([(
                 HeaderName::from_static("content-type"),
@@ -3962,6 +3913,55 @@ mod tests {
             assert_eq!(
                 collect_metrics(&mut documents).await,
                 (Metrics::new(4, 0), Metrics::new(3, 0))
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_file_link_in_svg() {
+            let mut documents = validate(
+                StubHttpClient::new(
+                    [
+                        build_stub_response(
+                            "https://foo.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_stub_response(
+                            "https://foo.com",
+                            StatusCode::OK,
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("image/svg+xml"),
+                            )]),
+                            indoc!(
+                                r#"
+                                <svg xmlns="http://www.w3.org/2000/svg">
+                                    <a href="file:///foo/bar.md"><rect /></a>
+                                </svg>
+                                "#
+                            )
+                            .as_bytes()
+                            .to_vec(),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                "https://foo.com",
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        "https://foo.com/".into(),
+                        vec![Err("invalid scheme \"file\"".into())]
+                    ),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
             );
         }
 
@@ -5462,7 +5462,7 @@ mod tests {
             .await
         }
 
-        fn build_site_response() -> [(String, Result<BareResponse, HttpClientError>); 2] {
+        fn build_site_responses() -> [(String, Result<BareResponse, HttpClientError>); 2] {
             [
                 build_stub_response(
                     "https://bar.com/robots.txt",
@@ -6126,7 +6126,7 @@ mod tests {
         #[tokio::test]
         async fn validate_web_link() {
             let mut documents = validate_files_with_config(
-                StubHttpClient::new(build_site_response().into()),
+                StubHttpClient::new(build_site_responses().into()),
                 &[(
                     "/foo/README.md",
                     "[bar](https://bar.com) <https://bar.com/>",
@@ -6180,7 +6180,7 @@ mod tests {
         #[tokio::test]
         async fn validate_scheme_relative_link() {
             let mut documents = validate_files_with_config(
-                StubHttpClient::new(build_site_response().into()),
+                StubHttpClient::new(build_site_responses().into()),
                 &[("/foo/README.md", "[bar](//bar.com)")],
                 Config::new(vec![ROOT.into()], Default::default(), Default::default()),
             )
@@ -6278,7 +6278,8 @@ mod tests {
         async fn validate_missing_file() {
             assert!(matches!(
                 validate_files(&[]).await,
-                Err(Error::Item(ItemError::FileNotFound(path))) if path == Path::new("/foo/README.md")
+                Err(Error::Item(ItemError::FileNotFound(path)))
+                    if path == Path::new("/foo/README.md")
             ));
         }
 

@@ -132,7 +132,7 @@ Muffy checks links in such files and resolves them in the same way as GitHub doe
 
 Muffy also validates local Markdown files that those files link to recursively. Markdown files are ones with the `.md`, `.markdown`, `.mdown`, or `.mkdn` extension. For the other local files and directories, Muffy checks only that they exist. Links to files outside the repository are errors.
 
-Only local Markdown files can link to local files. Links with the `file` scheme in the other documents, such as web pages, are always errors.
+Only relative links and links starting with `/` in local Markdown files can refer to local files. Links with the `file` scheme are always errors in any document, including local Markdown files.
 
 ## Durations
 

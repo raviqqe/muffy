@@ -39,6 +39,7 @@ pub fn default_concurrency() -> usize {
 /// Parses a root as a URL or a file path relative to a directory.
 pub fn parse_root(root: &str, directory: &Path) -> Result<Url, ParseError> {
     match Url::parse(root) {
+        // We parse a file URL again to normalize parent directories in it.
         Err(ParseError::RelativeUrlWithoutBase) => Url::parse(
             Url::from_file_path(directory.join(root))
                 .map_err(|()| ParseError::RelativeUrlWithoutBase)?
@@ -692,95 +693,6 @@ impl SiteRateLimitConfig {
 mod tests {
     use super::*;
 
-    mod parse_root {
-        use super::*;
-        use pretty_assertions::assert_eq;
-
-        #[test]
-        fn parse_url() {
-            assert_eq!(
-                parse_root("https://foo.com", Path::new("/bar")).unwrap(),
-                Url::parse("https://foo.com/").unwrap()
-            );
-        }
-
-        #[test]
-        fn parse_file_url() {
-            assert_eq!(
-                parse_root("file:///foo.md", Path::new("/bar")).unwrap(),
-                Url::parse("file:///foo.md").unwrap()
-            );
-        }
-
-        #[test]
-        fn parse_relative_path() {
-            assert_eq!(
-                parse_root("foo.md", Path::new("/bar")).unwrap(),
-                Url::parse("file:///bar/foo.md").unwrap()
-            );
-        }
-
-        #[test]
-        fn parse_relative_path_in_directory() {
-            assert_eq!(
-                parse_root("foo/bar.md", Path::new("/baz")).unwrap(),
-                Url::parse("file:///baz/foo/bar.md").unwrap()
-            );
-        }
-
-        #[test]
-        fn parse_relative_path_with_current_directory() {
-            assert_eq!(
-                parse_root("./foo.md", Path::new("/bar")).unwrap(),
-                Url::parse("file:///bar/foo.md").unwrap()
-            );
-        }
-
-        #[test]
-        fn parse_relative_path_with_parent_directory() {
-            assert_eq!(
-                parse_root("../foo.md", Path::new("/bar/baz"))
-                    .unwrap()
-                    .as_str(),
-                "file:///bar/foo.md"
-            );
-        }
-
-        #[test]
-        fn parse_absolute_path() {
-            assert_eq!(
-                parse_root("/foo.md", Path::new("/bar")).unwrap(),
-                Url::parse("file:///foo.md").unwrap()
-            );
-        }
-
-        #[test]
-        fn parse_path_with_special_characters() {
-            assert_eq!(
-                parse_root("foo bar#baz?%.md", Path::new("/bar"))
-                    .unwrap()
-                    .as_str(),
-                "file:///bar/foo%20bar%23baz%3F%25.md"
-            );
-        }
-
-        #[test]
-        fn parse_relative_path_in_relative_directory() {
-            assert_eq!(
-                parse_root("foo.md", Path::new("bar")),
-                Err(ParseError::RelativeUrlWithoutBase)
-            );
-        }
-
-        #[test]
-        fn parse_invalid_url() {
-            assert_eq!(
-                parse_root("https://", Path::new("/bar")),
-                Err(ParseError::EmptyHost)
-            );
-        }
-    }
-
     #[test]
     fn site_config_path_order() {
         let config = Config::new(
@@ -946,5 +858,100 @@ mod tests {
             config.statuses(),
             &HashSet::from([StatusCode::REQUEST_TIMEOUT])
         );
+    }
+
+    mod parse_root {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        #[test]
+        fn parse_url() {
+            assert_eq!(
+                parse_root("https://foo.com", Path::new("/bar"))
+                    .unwrap()
+                    .as_str(),
+                "https://foo.com/"
+            );
+        }
+
+        #[test]
+        fn parse_file_url() {
+            assert_eq!(
+                parse_root("file:///foo.md", Path::new("/bar"))
+                    .unwrap()
+                    .as_str(),
+                "file:///foo.md"
+            );
+        }
+
+        #[test]
+        fn parse_relative_path() {
+            assert_eq!(
+                parse_root("foo.md", Path::new("/bar")).unwrap().as_str(),
+                "file:///bar/foo.md"
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_in_directory() {
+            assert_eq!(
+                parse_root("foo/bar.md", Path::new("/baz"))
+                    .unwrap()
+                    .as_str(),
+                "file:///baz/foo/bar.md"
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_with_current_directory() {
+            assert_eq!(
+                parse_root("./foo.md", Path::new("/bar")).unwrap().as_str(),
+                "file:///bar/foo.md"
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_with_parent_directory() {
+            assert_eq!(
+                parse_root("../foo.md", Path::new("/bar/baz"))
+                    .unwrap()
+                    .as_str(),
+                "file:///bar/foo.md"
+            );
+        }
+
+        #[test]
+        fn parse_absolute_path() {
+            assert_eq!(
+                parse_root("/foo.md", Path::new("/bar")).unwrap().as_str(),
+                "file:///foo.md"
+            );
+        }
+
+        #[test]
+        fn parse_path_with_special_characters() {
+            assert_eq!(
+                parse_root("foo bar#baz?%.md", Path::new("/bar"))
+                    .unwrap()
+                    .as_str(),
+                "file:///bar/foo%20bar%23baz%3F%25.md"
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_in_relative_directory() {
+            assert_eq!(
+                parse_root("foo.md", Path::new("bar")),
+                Err(ParseError::RelativeUrlWithoutBase)
+            );
+        }
+
+        #[test]
+        fn parse_invalid_url() {
+            assert_eq!(
+                parse_root("https://", Path::new("/bar")),
+                Err(ParseError::EmptyHost)
+            );
+        }
     }
 }

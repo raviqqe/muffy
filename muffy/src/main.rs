@@ -69,7 +69,7 @@ struct Arguments {
 enum Command {
     /// Validates websites with a configuration file.
     Check(CheckArguments),
-    /// Validates websites or local Markdown files.
+    /// Validates a website or local Markdown files.
     CheckSite(Box<CheckSiteArguments>),
     /// Manages the persistent cache.
     Cache(CacheArguments),
