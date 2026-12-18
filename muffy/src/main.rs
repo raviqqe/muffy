@@ -10,9 +10,9 @@ use http::{HeaderName, HeaderValue, StatusCode};
 use itertools::Itertools;
 use muffy::{
     CacheConfig, ClockTimer, ConcurrencyConfig, Config, DocumentParser, FjallCache, HttpClient,
-    MarkupConfig, MokaCache, RateLimitConfig, RenderFormat, RenderOptions, ReqwestHttpClient,
-    RetryConfig, RetryDurationConfig, SchemeConfig, SiteConfig, SiteRateLimitConfig, StatusConfig,
-    WebValidator,
+    MarkupConfig, MokaCache, OsFileSystem, RateLimitConfig, RenderFormat, RenderOptions,
+    ReqwestHttpClient, RetryConfig, RetryDurationConfig, SchemeConfig, SiteConfig,
+    SiteRateLimitConfig, StatusConfig, WebValidator,
 };
 use regex::Regex;
 use rlimit::{Resource, getrlimit, increase_nofile_limit};
@@ -30,7 +30,6 @@ use tokio::{
     fs::{create_dir_all, remove_dir_all, try_exists, write},
     io::{AsyncWriteExt, stdout},
 };
-use url::Url;
 
 const CONFIG_FILE: &str = "muffy.toml";
 const DATABASE_DIRECTORY: &str = "muffy";
@@ -70,7 +69,7 @@ struct Arguments {
 enum Command {
     /// Validates websites with a configuration file.
     Check(CheckArguments),
-    /// Validates a website.
+    /// Validates websites or local Markdown files.
     CheckSite(Box<CheckSiteArguments>),
     /// Manages the persistent cache.
     Cache(CacheArguments),
@@ -87,7 +86,7 @@ struct CheckArguments {
 
 #[derive(clap::Args, Debug)]
 struct CheckSiteArguments {
-    /// Website URLs.
+    /// Website URLs or local Markdown files.
     #[arg(required(true))]
     url: Vec<String>,
     /// Use a persistent cache.
@@ -219,7 +218,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
             .await
         }
         Command::CheckSite(sub_arguments) => {
-            run_config(&compile_check_site_config(&sub_arguments)?, format, verbose).await
+            run_config(
+                &compile_check_site_config(&sub_arguments, &current_dir()?)?,
+                format,
+                verbose,
+            )
+            .await
         }
         Command::Init => initialize_config(&current_dir()?).await,
     }
@@ -251,6 +255,7 @@ async fn run_config(
         )
         .set_concurrency(config.concurrency())
         .set_rate_limit(config.rate_limit()),
+        OsFileSystem::new(),
         DocumentParser::new(MokaCache::new(INITIAL_CACHE_CAPACITY)),
     );
 
@@ -352,7 +357,15 @@ async fn initialize_config(directory: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, Box<dyn Error>> {
+fn compile_check_site_config(
+    arguments: &CheckSiteArguments,
+    directory: &Path,
+) -> Result<Config, Box<dyn Error>> {
+    let roots = arguments
+        .url
+        .iter()
+        .map(|url| muffy::parse_root(url, directory))
+        .collect::<Result<Vec<_>, _>>()?;
     let site = SiteConfig::default()
         .set_cache(
             CacheConfig::default()
@@ -421,14 +434,10 @@ fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, B
         );
 
     Ok(Config::new(
-        arguments.url.to_vec(),
+        roots.iter().map(ToString::to_string).collect(),
         site.clone().into(),
-        arguments
-            .url
+        roots
             .iter()
-            .map(|url| Url::parse(url))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
             .sorted_by_key(|url| url.host_str().map(ToOwned::to_owned))
             .chunk_by(|url| url.host_str().unwrap_or_default().to_string())
             .into_iter()
@@ -456,6 +465,7 @@ fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, B
 mod tests {
     use super::*;
     use core::time::Duration;
+    use url::Url;
 
     #[test]
     fn parse_default_open_file_limit_argument() {
@@ -577,6 +587,68 @@ mod tests {
         };
 
         assert!(arguments.experimental_validation);
+    }
+
+    #[test]
+    fn compile_check_site_config_with_url() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "https://foo.com"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let config = compile_check_site_config(&arguments, Path::new("/bar")).unwrap();
+
+        assert_eq!(config.roots().collect::<Vec<_>>(), vec!["https://foo.com/"]);
+        assert!(
+            config
+                .site(&Url::parse("https://foo.com/").unwrap())
+                .recursive()
+        );
+    }
+
+    #[test]
+    fn compile_check_site_config_with_file() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "foo.md"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let config = compile_check_site_config(&arguments, Path::new("/bar")).unwrap();
+
+        assert_eq!(
+            config.roots().collect::<Vec<_>>(),
+            vec!["file:///bar/foo.md"]
+        );
+        assert!(
+            config
+                .site(&Url::parse("file:///bar/foo.md").unwrap())
+                .recursive()
+        );
+    }
+
+    #[test]
+    fn compile_check_site_config_with_url_and_file() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "https://foo.com", "foo.md"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        assert_eq!(
+            compile_check_site_config(&arguments, Path::new("/bar"))
+                .unwrap()
+                .roots()
+                .collect::<Vec<_>>(),
+            vec!["https://foo.com/", "file:///bar/foo.md"]
+        );
     }
 
     #[test]

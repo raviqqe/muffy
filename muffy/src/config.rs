@@ -12,8 +12,11 @@ use core::{cmp::Reverse, ops::Deref, time::Duration};
 use http::{HeaderMap, StatusCode};
 use regex::Regex;
 use rlimit::{Resource, getrlimit};
-use std::collections::{HashMap, HashSet};
-use url::Url;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+use url::{ParseError, Url};
 
 /// Default accepted URL schemes.
 pub const DEFAULT_ACCEPTED_SCHEMES: &[&str] = &["http", "https"];
@@ -31,6 +34,18 @@ pub fn default_concurrency() -> usize {
     getrlimit(Resource::NOFILE)
         .map(|(count, _)| (count / 2) as _)
         .unwrap_or(DEFAULT_MINIMUM_CONCURRENCY)
+}
+
+/// Parses a root as a URL or a file path relative to a directory.
+pub fn parse_root(root: &str, directory: &Path) -> Result<Url, ParseError> {
+    match Url::parse(root) {
+        Err(ParseError::RelativeUrlWithoutBase) => Url::parse(
+            Url::from_file_path(directory.join(root))
+                .map_err(|()| ParseError::RelativeUrlWithoutBase)?
+                .as_str(),
+        ),
+        result => result,
+    }
 }
 
 /// A validation configuration.
@@ -131,7 +146,7 @@ impl Config {
 
     fn get_site(&self, url: &Url) -> Option<&SiteConfig> {
         self.sites()
-            .get(url.host_str()?)?
+            .get(url.host_str().unwrap_or_default())?
             .iter()
             .find_map(|(path, config)| url.path().starts_with(path).then_some(config.as_ref()))
     }
@@ -677,6 +692,95 @@ impl SiteRateLimitConfig {
 mod tests {
     use super::*;
 
+    mod parse_root {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        #[test]
+        fn parse_url() {
+            assert_eq!(
+                parse_root("https://foo.com", Path::new("/bar")).unwrap(),
+                Url::parse("https://foo.com/").unwrap()
+            );
+        }
+
+        #[test]
+        fn parse_file_url() {
+            assert_eq!(
+                parse_root("file:///foo.md", Path::new("/bar")).unwrap(),
+                Url::parse("file:///foo.md").unwrap()
+            );
+        }
+
+        #[test]
+        fn parse_relative_path() {
+            assert_eq!(
+                parse_root("foo.md", Path::new("/bar")).unwrap(),
+                Url::parse("file:///bar/foo.md").unwrap()
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_in_directory() {
+            assert_eq!(
+                parse_root("foo/bar.md", Path::new("/baz")).unwrap(),
+                Url::parse("file:///baz/foo/bar.md").unwrap()
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_with_current_directory() {
+            assert_eq!(
+                parse_root("./foo.md", Path::new("/bar")).unwrap(),
+                Url::parse("file:///bar/foo.md").unwrap()
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_with_parent_directory() {
+            assert_eq!(
+                parse_root("../foo.md", Path::new("/bar/baz"))
+                    .unwrap()
+                    .as_str(),
+                "file:///bar/foo.md"
+            );
+        }
+
+        #[test]
+        fn parse_absolute_path() {
+            assert_eq!(
+                parse_root("/foo.md", Path::new("/bar")).unwrap(),
+                Url::parse("file:///foo.md").unwrap()
+            );
+        }
+
+        #[test]
+        fn parse_path_with_special_characters() {
+            assert_eq!(
+                parse_root("foo bar#baz?%.md", Path::new("/bar"))
+                    .unwrap()
+                    .as_str(),
+                "file:///bar/foo%20bar%23baz%3F%25.md"
+            );
+        }
+
+        #[test]
+        fn parse_relative_path_in_relative_directory() {
+            assert_eq!(
+                parse_root("foo.md", Path::new("bar")),
+                Err(ParseError::RelativeUrlWithoutBase)
+            );
+        }
+
+        #[test]
+        fn parse_invalid_url() {
+            assert_eq!(
+                parse_root("https://", Path::new("/bar")),
+                Err(ParseError::EmptyHost)
+            );
+        }
+    }
+
     #[test]
     fn site_config_path_order() {
         let config = Config::new(
@@ -750,6 +854,39 @@ mod tests {
         assert!(
             !config
                 .site(&Url::parse("http://example.com/other").unwrap())
+                .recursive()
+        );
+    }
+
+    #[test]
+    fn site_config_without_host() {
+        let config = Config::new(
+            vec![],
+            Default::default(),
+            [(
+                "".to_string(),
+                [(
+                    "/foo".to_string(),
+                    SiteConfig::default().set_recursive(true).into(),
+                )]
+                .into(),
+            )]
+            .into(),
+        );
+
+        assert!(
+            config
+                .site(&Url::parse("file:///foo/bar.md").unwrap())
+                .recursive()
+        );
+        assert!(
+            !config
+                .site(&Url::parse("file:///bar/foo.md").unwrap())
+                .recursive()
+        );
+        assert!(
+            !config
+                .site(&Url::parse("http://example.com/foo").unwrap())
                 .recursive()
         );
     }

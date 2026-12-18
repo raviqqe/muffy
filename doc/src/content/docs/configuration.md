@@ -71,7 +71,7 @@ Muffy checks that fragments of link URLs (e.g. `#foo`) exist in target documents
 | `rate_limit`        | [Rate limit options](#rate_limit) applied to requests to a site. | None                |
 | `recurse`           | Whether to crawl pages under root URLs recursively.              | `false`             |
 | `retry`             | [Retry options](#sitesnameretry)                                 |                     |
-| `roots`             | Root URLs of a site.                                             | None                |
+| `roots`             | Root URLs or paths of local Markdown files of a site.            | None                |
 | `schemes`           | URL schemes to accept.                                           | `["http", "https"]` |
 | `statuses`          | Response status codes to accept.                                 | `[200]`             |
 | `timeout`           | A [duration](#durations) of a request timeout.                   | `"30s"`             |
@@ -113,6 +113,26 @@ The patterns are regular expressions that must match full element or attribute n
 | -------------------- | -------------------------------------- | ------- |
 | `ignored_attributes` | Patterns of attribute names to ignore. | `[]`    |
 | `ignored_elements`   | Patterns of element names to ignore.   | `[]`    |
+
+## Local Markdown files
+
+The `roots` field of a site also accepts paths of local Markdown files, which are relative to the configuration file that contains them.
+
+```toml
+[sites.documents]
+roots = ["README.md"]
+recurse = true
+```
+
+Muffy checks links in such files and resolves them in the same way as GitHub does in repositories:
+
+- Relative links are relative to the files that contain them.
+- Links starting with `/` are relative to the root directory of a repository, which is the closest ancestor directory that contains a `.git` directory or file.
+- Fragments of links to Markdown files must match anchors of headings, or `id` or `name` attributes of HTML elements in them.
+
+Muffy also validates local Markdown files that those files link to recursively. Markdown files are ones with the `.md`, `.markdown`, `.mdown`, or `.mkdn` extension. For the other local files and directories, Muffy checks only that they exist. Links to files outside the repository are errors.
+
+Only local Markdown files can link to local files. Links with the `file` scheme in the other documents, such as web pages, are always errors.
 
 ## Durations
 

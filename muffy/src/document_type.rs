@@ -2,6 +2,7 @@
 pub enum DocumentType {
     Css,
     Html,
+    Markdown,
     Robots,
     Sitemap,
     Svg,

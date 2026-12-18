@@ -1,4 +1,4 @@
-use super::error::ConfigError;
+use super::{error::ConfigError, parse_root};
 use crate::config::{
     DEFAULT_ACCEPTED_SCHEMES, DEFAULT_ACCEPTED_STATUS_CODES, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT,
 };
@@ -51,6 +51,18 @@ impl SerializableConfig {
     /// Returns a configuration file path to extend from.
     pub fn extend(&self) -> Option<&Path> {
         self.extend.as_deref()
+    }
+
+    /// Resolves roots as URLs or file paths relative to a directory.
+    pub fn resolve_roots(self, directory: &Path) -> Result<Self, ConfigError> {
+        Ok(Self {
+            sites: self
+                .sites
+                .into_iter()
+                .map(|(name, site)| Ok((name, site.resolve_roots(directory)?)))
+                .collect::<Result<_, ConfigError>>()?,
+            ..self
+        })
     }
 
     /// Merges another configuration.
@@ -108,7 +120,7 @@ struct SiteConfig {
     rate_limit: Option<RateLimitConfig>,
     recurse: Option<bool>,
     retry: Option<RetryConfig>,
-    roots: Option<HashSet<Url>>,
+    roots: Option<HashSet<String>>,
     schemes: Option<HashSet<String>>,
     statuses: Option<HashSet<u16>>,
     timeout: Option<DurationString>,
@@ -116,6 +128,21 @@ struct SiteConfig {
 }
 
 impl SiteConfig {
+    fn resolve_roots(self, directory: &Path) -> Result<Self, ConfigError> {
+        Ok(Self {
+            roots: self
+                .roots
+                .map(|roots| {
+                    roots
+                        .iter()
+                        .map(|root| Ok(parse_root(root, directory)?.into()))
+                        .collect::<Result<_, ConfigError>>()
+                })
+                .transpose()?,
+            ..self
+        })
+    }
+
     fn merge(&mut self, other: Self) {
         if let Some(other) = other.cache {
             if let Some(cache) = &mut self.cache {
@@ -356,14 +383,27 @@ pub fn compile_config(config: SerializableConfig) -> Result<super::Config, Confi
         }
     };
 
-    let ignored_links = config
+    let roots = config
         .sites
-        .values()
-        .flat_map(|site| {
-            if site.ignore == Some(true) {
+        .iter()
+        .map(|(name, site)| {
+            Ok((
+                name.as_str(),
                 site.roots
                     .iter()
                     .flatten()
+                    .map(|root| Url::parse(root))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ))
+        })
+        .collect::<Result<HashMap<_, _>, ConfigError>>()?;
+    let ignored_links = config
+        .sites
+        .iter()
+        .flat_map(|(name, site)| {
+            if site.ignore == Some(true) {
+                roots[name.as_str()]
+                    .iter()
                     .map(|url| Regex::new(&regex::escape(url.as_str())))
                     .collect()
             } else {
@@ -412,23 +452,17 @@ pub fn compile_config(config: SerializableConfig) -> Result<super::Config, Confi
 
     Ok(super::Config::new(
         included_sites
-            .iter()
-            .filter(|(name, _)| recursion[*name])
-            .flat_map(|(_, site)| &site.roots)
-            .flatten()
+            .keys()
+            .filter(|name| recursion[**name])
+            .flat_map(|name| &roots[name])
             .map(|url| url.to_string())
             .collect(),
         default_name
             .and_then(|name| configs.get(name).cloned())
             .unwrap_or_else(|| DEFAULT_SITE_CONFIG.clone().into()),
         included_sites
-            .iter()
-            .flat_map(|(name, site)| {
-                site.roots
-                    .iter()
-                    .flatten()
-                    .map(|root| (root, name.to_owned()))
-            })
+            .keys()
+            .flat_map(|name| roots[name].iter().map(|root| (root, name.to_owned())))
             .sorted_by_key(|(url, _)| url.host_str())
             .chunk_by(|(url, _)| url.host_str().unwrap_or_default())
             .into_iter()
@@ -761,7 +795,7 @@ mod tests {
                     "foo".to_owned(),
                     SiteConfig {
                         extend: Some("default".to_owned()),
-                        roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
                         recurse: Some(true),
                         ..Default::default()
                     },
@@ -880,7 +914,7 @@ mod tests {
                     "foo".to_owned(),
                     SiteConfig {
                         extend: Some("base".to_owned()),
-                        roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
                         ..Default::default()
                     },
                 ),
@@ -889,7 +923,7 @@ mod tests {
                     SiteConfig {
                         extend: Some("base".to_owned()),
                         ignored_fragments: Some(vec!["line-.*".into()]),
-                        roots: Some([Url::parse("https://bar.com/").unwrap()].into()),
+                        roots: Some(["https://bar.com/".to_owned()].into()),
                         ..Default::default()
                     },
                 ),
@@ -949,7 +983,7 @@ mod tests {
                 (
                     "foo".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
                         recurse: Some(true),
                         ..Default::default()
                     },
@@ -957,7 +991,7 @@ mod tests {
                 (
                     "foo_sub".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/foo").unwrap()].into()),
+                        roots: Some(["https://foo.com/foo".to_owned()].into()),
                         recurse: Some(true),
                         ..Default::default()
                     },
@@ -965,7 +999,7 @@ mod tests {
                 (
                     "foo_ignored".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/bar").unwrap()].into()),
+                        roots: Some(["https://foo.com/bar".to_owned()].into()),
                         ignore: Some(true),
                         ..Default::default()
                     },
@@ -973,7 +1007,7 @@ mod tests {
                 (
                     "bar".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://bar.com/").unwrap()].into()),
+                        roots: Some(["https://bar.com/".to_owned()].into()),
                         recurse: Some(true),
                         ..Default::default()
                     },
@@ -1013,6 +1047,55 @@ mod tests {
     }
 
     #[test]
+    fn compile_file_root_sites() {
+        let config = compile_config(SerializableConfig {
+            extend: None,
+            sites: [
+                (
+                    "foo".to_owned(),
+                    SiteConfig {
+                        roots: Some(["file:///foo/README.md".to_owned()].into()),
+                        recurse: Some(true),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "bar".to_owned(),
+                    SiteConfig {
+                        roots: Some(["file:///foo/bar/".to_owned()].into()),
+                        ignore: Some(true),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+            concurrency: None,
+            cache: None,
+            rate_limit: None,
+        })
+        .unwrap();
+
+        assert_eq!(
+            config.roots().collect::<Vec<_>>(),
+            vec!["file:///foo/README.md"]
+        );
+        assert_eq!(config.sites().keys().collect::<Vec<_>>(), [""]);
+        assert_eq!(
+            config
+                .site(&Url::parse("file:///foo/README.md").unwrap())
+                .id(),
+            Some(&"foo".into())
+        );
+        assert_eq!(
+            config
+                .ignored_links()
+                .map(Regex::as_str)
+                .collect::<Vec<_>>(),
+            [regex::escape("file:///foo/bar/")]
+        );
+    }
+
+    #[test]
     fn compile_ignored_sites() {
         let config = compile_config(SerializableConfig {
             extend: None,
@@ -1020,7 +1103,7 @@ mod tests {
                 (
                     "foo".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
                         recurse: Some(true),
                         ..Default::default()
                     },
@@ -1028,7 +1111,7 @@ mod tests {
                 (
                     "foo_sub".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/foo").unwrap()].into()),
+                        roots: Some(["https://foo.com/foo".to_owned()].into()),
                         recurse: Some(true),
                         ..Default::default()
                     },
@@ -1036,7 +1119,7 @@ mod tests {
                 (
                     "foo_ignored".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/bar").unwrap()].into()),
+                        roots: Some(["https://foo.com/bar".to_owned()].into()),
                         ignore: Some(true),
                         ..Default::default()
                     },
@@ -1044,7 +1127,7 @@ mod tests {
                 (
                     "foo_net".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.net/").unwrap()].into()),
+                        roots: Some(["https://foo.net/".to_owned()].into()),
                         ignore: Some(true),
                         ..Default::default()
                     },
@@ -1078,7 +1161,7 @@ mod tests {
                 (
                     "foo".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
                         recurse: Some(true),
                         ..Default::default()
                     },
@@ -1086,7 +1169,7 @@ mod tests {
                 (
                     "bar".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://bar.com/").unwrap()].into()),
+                        roots: Some(["https://bar.com/".to_owned()].into()),
                         statuses: Some([200, 201].into()),
                         ..Default::default()
                     },
@@ -1299,7 +1382,7 @@ mod tests {
                     "bar".to_owned(),
                     SiteConfig {
                         extend: Some("foo".into()),
-                        roots: Some([Url::parse("https://bar.com/").unwrap()].into()),
+                        roots: Some(["https://bar.com/".to_owned()].into()),
                         ..Default::default()
                     },
                 ),
@@ -1350,7 +1433,7 @@ mod tests {
                     "bar".to_owned(),
                     SiteConfig {
                         extend: Some("foo".into()),
-                        roots: Some([Url::parse("https://bar.com/").unwrap()].into()),
+                        roots: Some(["https://bar.com/".to_owned()].into()),
                         ..Default::default()
                     },
                 ),
@@ -1376,7 +1459,7 @@ mod tests {
                 "foo".to_owned(),
                 SiteConfig {
                     extend: Some("missing".into()),
-                    roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                    roots: Some(["https://foo.com/".to_owned()].into()),
                     ..Default::default()
                 },
             )]
@@ -1410,13 +1493,39 @@ mod tests {
     }
 
     #[test]
+    fn compile_relative_root() {
+        let result = compile_config(SerializableConfig {
+            extend: None,
+            sites: [(
+                "foo".to_owned(),
+                SiteConfig {
+                    roots: Some(["README.md".to_owned()].into()),
+                    recurse: Some(true),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            concurrency: None,
+            cache: None,
+            rate_limit: None,
+        });
+
+        assert!(matches!(
+            result,
+            Err(ConfigError::UrlParse(
+                url::ParseError::RelativeUrlWithoutBase
+            ))
+        ));
+    }
+
+    #[test]
     fn compile_non_recursive_root_not_included() {
         let config = compile_config(SerializableConfig {
             extend: None,
             sites: [(
                 "foo".to_owned(),
                 SiteConfig {
-                    roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                    roots: Some(["https://foo.com/".to_owned()].into()),
                     recurse: Some(false),
                     ..Default::default()
                 },
@@ -1430,6 +1539,98 @@ mod tests {
 
         assert_eq!(config.roots().count(), 0);
         assert!(config.sites().contains_key("foo.com"));
+    }
+
+    mod resolve_roots {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        fn resolve(roots: Option<HashSet<String>>) -> Option<HashSet<String>> {
+            SerializableConfig {
+                extend: None,
+                concurrency: None,
+                cache: None,
+                rate_limit: None,
+                sites: [(
+                    "foo".to_owned(),
+                    SiteConfig {
+                        roots,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            }
+            .resolve_roots(Path::new("/bar"))
+            .unwrap()
+            .sites
+            .remove("foo")
+            .unwrap()
+            .roots
+        }
+
+        #[test]
+        fn resolve_no_root() {
+            assert_eq!(resolve(None), None);
+        }
+
+        #[test]
+        fn resolve_empty_roots() {
+            assert_eq!(resolve(Some(Default::default())), Some(Default::default()));
+        }
+
+        #[test]
+        fn resolve_url() {
+            assert_eq!(
+                resolve(Some(["https://foo.com".to_owned()].into())),
+                Some(["https://foo.com/".to_owned()].into())
+            );
+        }
+
+        #[test]
+        fn resolve_path() {
+            assert_eq!(
+                resolve(Some(["foo.md".to_owned()].into())),
+                Some(["file:///bar/foo.md".to_owned()].into())
+            );
+        }
+
+        #[test]
+        fn resolve_url_and_path() {
+            assert_eq!(
+                resolve(Some(
+                    ["https://foo.com/".to_owned(), "foo.md".to_owned()].into()
+                )),
+                Some(
+                    [
+                        "https://foo.com/".to_owned(),
+                        "file:///bar/foo.md".to_owned()
+                    ]
+                    .into()
+                )
+            );
+        }
+
+        #[test]
+        fn resolve_invalid_url() {
+            assert!(matches!(
+                SerializableConfig {
+                    extend: None,
+                    concurrency: None,
+                    cache: None,
+                    rate_limit: None,
+                    sites: [(
+                        "foo".to_owned(),
+                        SiteConfig {
+                            roots: Some(["https://".to_owned()].into()),
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                }
+                .resolve_roots(Path::new("/bar")),
+                Err(ConfigError::UrlParse(url::ParseError::EmptyHost))
+            ));
+        }
     }
 
     mod merge {
@@ -1553,7 +1754,7 @@ mod tests {
                 sites: [(
                     "example".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://base.example/").unwrap()].into()),
+                        roots: Some(["https://base.example/".to_owned()].into()),
                         schemes: Some(["http".to_owned(), "https".to_owned()].into()),
                         statuses: Some([200, 404].into()),
                         ..Default::default()
@@ -1570,7 +1771,7 @@ mod tests {
                 sites: [(
                     "example".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://update.example/").unwrap()].into()),
+                        roots: Some(["https://update.example/".to_owned()].into()),
                         schemes: Some(["https".to_owned()].into()),
                         statuses: Some([500].into()),
                         ..Default::default()
@@ -1582,7 +1783,7 @@ mod tests {
 
             assert_eq!(
                 site.roots.as_ref().unwrap(),
-                &HashSet::from([Url::parse("https://update.example/").unwrap()])
+                &HashSet::from(["https://update.example/".to_owned()])
             );
             assert_eq!(
                 site.schemes.as_ref().unwrap(),
@@ -1702,7 +1903,7 @@ mod tests {
                 sites: [(
                     "example".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://base.example/").unwrap()].into()),
+                        roots: Some(["https://base.example/".to_owned()].into()),
                         schemes: Some(["https".to_owned()].into()),
                         statuses: Some([200].into()),
                         ..Default::default()
@@ -1739,7 +1940,7 @@ mod tests {
                 sites: [(
                     "foo".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
                         validation: Some(ValidationConfig {
                             html: Some(MarkupConfig::default()),
                             ..Default::default()
@@ -1862,7 +2063,7 @@ mod tests {
                 sites: [(
                     "foo".to_owned(),
                     SiteConfig {
-                        roots: Some([Url::parse("https://foo.com/").unwrap()].into()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
                         retry: Some(RetryConfig {
                             statuses: Some([429, 503].into()),
                             ..Default::default()
