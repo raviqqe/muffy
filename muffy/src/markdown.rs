@@ -38,9 +38,17 @@ static ESCAPED_TAG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+// Removing tags can join pieces of literals into new tags with the same names.
+static JOINED_TAG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)<(/?({})([\t\n\x0B\x0C\r />]|$))",
+        REMOVED_TAGS.join("|")
+    ))
+    .unwrap()
+});
 static REMOVED_TAG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)</?({})([\t\n\x0B\x0C\r ][^>]*)?/?>",
+        r"(?i)</?({})([\t\n\x0B\x0C\r /][^>]*)?(>|$)",
         REMOVED_TAGS.join("|")
     ))
     .unwrap()
@@ -65,7 +73,11 @@ pub fn render(source: &str) -> String {
         | NodeValue::HtmlInline(literal) = &mut node.data_mut().value
         {
             *literal = ESCAPED_TAG_PATTERN
-                .replace_all(&REMOVED_TAG_PATTERN.replace_all(literal, ""), "&lt;$1")
+                .replace_all(
+                    &JOINED_TAG_PATTERN
+                        .replace_all(&REMOVED_TAG_PATTERN.replace_all(literal, ""), "&lt;$1"),
+                    "&lt;$1",
+                )
                 .into();
         }
     }
@@ -315,8 +327,125 @@ mod tests {
         }
 
         #[test]
+        fn remove_noscript_tag_with_slash() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <noscript/x>
+                    </div>
+
+                    [foo](bar.md)
+                "}),
+                "<div>\n\n</div>\n<p><a href=\"bar.md\">foo</a></p>\n"
+            );
+        }
+
+        #[test]
+        fn remove_template_tag_with_slash() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <template/x>
+                    </div>
+
+                    [foo](bar.md)
+                "}),
+                "<div>\n\n</div>\n<p><a href=\"bar.md\">foo</a></p>\n"
+            );
+        }
+
+        #[test]
+        fn remove_frameset_tag_with_slash() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <frameset/x>
+                    </div>
+
+                    [foo](bar.md)
+                "}),
+                "<div>\n\n</div>\n<p><a href=\"bar.md\">foo</a></p>\n"
+            );
+        }
+
+        #[test]
+        fn remove_unterminated_noscript_tag() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <noscript
+
+                    foo>
+
+                    [bar](baz.md)
+                "}),
+                "<div>\n<p>foo&gt;</p>\n<p><a href=\"baz.md\">bar</a></p>\n"
+            );
+        }
+
+        #[test]
+        fn remove_unterminated_template_tag() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <template
+
+                    foo>
+
+                    [bar](baz.md)
+                "}),
+                "<div>\n<p>foo&gt;</p>\n<p><a href=\"baz.md\">bar</a></p>\n"
+            );
+        }
+
+        #[test]
+        fn escape_noscript_tag_joined_by_removal() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <no<noscript>script>
+                    </div>
+
+                    [foo](bar.md)
+                "}),
+                "<div>\n&lt;noscript>\n</div>\n<p><a href=\"bar.md\">foo</a></p>\n"
+            );
+        }
+
+        #[test]
+        fn escape_nested_noscript_tag() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <<noscript>noscript>
+                    </div>
+
+                    [foo](bar.md)
+                "}),
+                "<div>\n&lt;noscript>\n</div>\n<p><a href=\"bar.md\">foo</a></p>\n"
+            );
+        }
+
+        #[test]
+        fn escape_frameset_tag_joined_by_removal() {
+            assert_eq!(
+                render(indoc! {"
+                    <div>
+                    <frame<noscript>set>
+                    </div>
+
+                    [foo](bar.md)
+                "}),
+                "<div>\n&lt;frameset>\n</div>\n<p><a href=\"bar.md\">foo</a></p>\n"
+            );
+        }
+
+        #[test]
         fn keep_tag_with_longer_name() {
-            assert_eq!(render("foo <titles>"), "<p>foo <titles></p>\n");
+            assert_eq!(
+                render("foo <titles> <templates>"),
+                "<p>foo <titles> <templates></p>\n"
+            );
         }
 
         #[test]
