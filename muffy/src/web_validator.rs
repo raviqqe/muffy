@@ -6086,6 +6086,8 @@ mod tests {
                 (
                     "/foo/README.md",
                     indoc! {"
+                        The <frameset> tag [bar](bar.md)
+
                         The <iframe> tag [bar](bar.md)
 
                         The <noembed> tag [bar](bar.md)
@@ -6117,7 +6119,32 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [
-                    (ROOT.into(), vec![Ok(()); 11]),
+                    (ROOT.into(), vec![Ok(()); 12]),
+                    ("file:///foo/bar.md".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_after_leading_frameset_tag() {
+            let mut documents = validate_files(&[
+                (
+                    "/foo/README.md",
+                    indoc! {"
+                        <frameset>
+
+                        [bar](bar.md)
+                    "},
+                ),
+                ("/foo/bar.md", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
                     ("file:///foo/bar.md".into(), vec![]),
                 ]
             );

@@ -10,30 +10,38 @@ use std::{collections::HashMap, sync::LazyLock};
 pub const EXTENSIONS: &[&str] = &["markdown", "md", "mdown", "mkdn"];
 pub const MEDIA_TYPE: &str = "text/markdown";
 
-// GitHub filters these tags, which would otherwise hide the rest of documents.
-const FILTERED_TAGS: &[&str] = &[
+// GitHub escapes these tags, which would otherwise hide the rest of documents.
+const ESCAPED_TAGS: &[&str] = &[
     "iframe",
     "noembed",
     "noframes",
-    "noscript",
     "plaintext",
     "script",
     "style",
-    "template",
     "textarea",
     "title",
     "xmp",
 ];
 const FRONT_MATTER_DELIMITER: &str = "---";
 const HEADING_ELEMENTS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
+// GitHub removes these tags, which would also hide the rest of documents, but
+// keeps their content.
+const REMOVED_TAGS: &[&str] = &["frameset", "noscript", "template"];
 
 static ANCHOR_IGNORED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[^\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}\p{Alphabetic}\p{Join_Control} -]").unwrap()
 });
-static FILTERED_TAG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+static ESCAPED_TAG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)<(/?({})([\t\n\x0B\x0C\r >]|/>))",
-        FILTERED_TAGS.join("|")
+        ESCAPED_TAGS.join("|")
+    ))
+    .unwrap()
+});
+static REMOVED_TAG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)</?({})([\t\n\x0B\x0C\r ][^>]*)?/?>",
+        REMOVED_TAGS.join("|")
     ))
     .unwrap()
 });
@@ -56,7 +64,9 @@ pub fn render(source: &str) -> String {
         if let NodeValue::HtmlBlock(NodeHtmlBlock { literal, .. })
         | NodeValue::HtmlInline(literal) = &mut node.data_mut().value
         {
-            *literal = FILTERED_TAG_PATTERN.replace_all(literal, "&lt;$1").into();
+            *literal = ESCAPED_TAG_PATTERN
+                .replace_all(&REMOVED_TAG_PATTERN.replace_all(literal, ""), "&lt;$1")
+                .into();
         }
     }
 
@@ -71,12 +81,14 @@ pub fn anchors(document: &Document) -> impl Iterator<Item = String> {
     document
         .children()
         .flat_map(collect_headings)
-        .map(|heading| heading.children().map(collect_text).collect::<String>())
-        .filter(|text| !text.is_empty())
-        .map(|text| {
+        .filter(|heading| heading.children().next().is_some())
+        .map(|heading| {
             ANCHOR_IGNORED_PATTERN
                 .replace_all(
-                    &text
+                    &heading
+                        .children()
+                        .map(collect_text)
+                        .collect::<String>()
                         .chars()
                         .flat_map(char::to_lowercase)
                         .collect::<String>(),
@@ -219,29 +231,29 @@ mod tests {
         }
 
         #[test]
-        fn filter_tags() {
+        fn escape_tags() {
             assert_eq!(
                 render(
-                    "foo <iframe> <noembed> <noframes> <noscript> <plaintext> <script> <style> \
-                     <template> <textarea> <title> <xmp>"
+                    "foo <iframe> <noembed> <noframes> <plaintext> <script> <style> <textarea> \
+                     <title> <xmp>"
                 ),
-                "<p>foo &lt;iframe> &lt;noembed> &lt;noframes> &lt;noscript> &lt;plaintext> \
-                 &lt;script> &lt;style> &lt;template> &lt;textarea> &lt;title> &lt;xmp></p>\n"
+                "<p>foo &lt;iframe> &lt;noembed> &lt;noframes> &lt;plaintext> &lt;script> \
+                 &lt;style> &lt;textarea> &lt;title> &lt;xmp></p>\n"
             );
         }
 
         #[test]
-        fn filter_closing_tag() {
+        fn escape_closing_tag() {
             assert_eq!(render("foo </style>"), "<p>foo &lt;/style></p>\n");
         }
 
         #[test]
-        fn filter_upper_case_tag() {
+        fn escape_upper_case_tag() {
             assert_eq!(render("foo <STYLE>"), "<p>foo &lt;STYLE></p>\n");
         }
 
         #[test]
-        fn filter_tag_with_attribute() {
+        fn escape_tag_with_attribute() {
             assert_eq!(
                 render(r#"foo <iframe src="bar.html">"#),
                 "<p>foo &lt;iframe src=\"bar.html\"></p>\n"
@@ -249,12 +261,12 @@ mod tests {
         }
 
         #[test]
-        fn filter_self_closing_tag() {
+        fn escape_self_closing_tag() {
             assert_eq!(render("foo <title/>"), "<p>foo &lt;title/></p>\n");
         }
 
         #[test]
-        fn filter_tag_in_html_block() {
+        fn escape_tag_in_html_block() {
             assert_eq!(
                 render(indoc! {"
                     <div>
@@ -266,6 +278,39 @@ mod tests {
                     &lt;style>
                     </div>
                 "}
+            );
+        }
+
+        #[test]
+        fn remove_tags() {
+            assert_eq!(
+                render("foo <frameset> <noscript>bar</noscript> <template>baz</template>"),
+                "<p>foo  bar baz</p>\n"
+            );
+        }
+
+        #[test]
+        fn remove_tag_with_attribute() {
+            assert_eq!(
+                render(r#"foo <noscript class="bar">baz</noscript>"#),
+                "<p>foo baz</p>\n"
+            );
+        }
+
+        #[test]
+        fn remove_self_closing_tag() {
+            assert_eq!(render("foo <frameset/>"), "<p>foo </p>\n");
+        }
+
+        #[test]
+        fn remove_tag_in_html_block() {
+            assert_eq!(
+                render(indoc! {"
+                    <frameset>
+
+                    [foo](bar.md)
+                "}),
+                "\n<p><a href=\"bar.md\">foo</a></p>\n"
             );
         }
 
@@ -436,6 +481,17 @@ mod tests {
         }
 
         #[test]
+        fn remove_noscript_and_template_tags() {
+            assert_eq!(
+                collect_anchors(indoc! {"
+                    # foo <noscript>bar</noscript> baz
+                    # foo <template>bar</template> baz
+                "}),
+                ["foo-bar-baz", "foo-bar-baz-1"]
+            );
+        }
+
+        #[test]
         fn number_duplicate_anchors() {
             assert_eq!(
                 collect_anchors(indoc! {"
@@ -485,6 +541,17 @@ mod tests {
                     ===
                 "}),
                 ["foobar"]
+            );
+        }
+
+        #[test]
+        fn collect_anchor_of_image_heading() {
+            assert_eq!(
+                collect_anchors(indoc! {"
+                    # ![foo](foo.png)
+                    # !!!
+                "}),
+                ["", "-1"]
             );
         }
 
