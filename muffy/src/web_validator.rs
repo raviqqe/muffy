@@ -396,18 +396,24 @@ impl WebValidator {
             return Ok(ItemOutput::new());
         }
 
+        // We identify documents by their canonical paths as symbolic links can
+        // give a file many paths. Links in documents also resolve against those
+        // paths.
+        let Some(canonical_path) = self.0.file_system.canonicalize(&path).await? else {
+            return Err(ItemError::FileNotFound(path));
+        };
         let response = Arc::new(Response::new(
-            Url::from_file_path(&path).map_err(|()| ItemError::FileNotFound(path.clone()))?,
+            Self::convert_file_path(&canonical_path)?,
             StatusCode::OK,
             HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static(markdown::MEDIA_TYPE))]),
-            self.0.file_system.read(&path).await?,
+            self.0.file_system.read(&canonical_path).await?,
             Duration::default(),
         ));
 
         if let Some(fragment) = url.fragment()
             && !context
                 .config()
-                .site(response.url())
+                .site(&Self::convert_file_path(&path)?)
                 .ignored_fragments()
                 .iter()
                 .any(|pattern| pattern.is_match(fragment))
@@ -1030,8 +1036,8 @@ impl WebValidator {
             .await?
             .ok_or(ItemError::RepositoryNotFound)?;
 
-        // We check the closest existing ancestor not to reveal files outside
-        // repositories.
+        // We resolve the closest existing ancestor so that files in existing
+        // directories outside repositories are not revealed.
         for path in path.ancestors() {
             if let Some(path) = self.0.file_system.canonicalize(path).await? {
                 return Ok(path.starts_with(&repository));
@@ -1053,6 +1059,10 @@ impl WebValidator {
             })
             .map(|path| path.components().collect())
             .ok_or_else(|| ItemError::FileNotFound(url.path().into()))
+    }
+
+    fn convert_file_path(path: &Path) -> Result<Url, ItemError> {
+        Url::from_file_path(path).map_err(|()| ItemError::FileNotFound(path.into()))
     }
 
     fn collect_links(attributes: &HashMap<&str, &str>) -> Vec<(&'static str, Vec<String>)> {
@@ -5463,7 +5473,9 @@ mod tests {
         use pretty_assertions::assert_eq;
         use std::path::Path;
         use tempfile::tempdir;
-        use tokio::fs::{create_dir_all, write};
+        #[cfg(unix)]
+        use tokio::fs::symlink;
+        use tokio::fs::{canonicalize, create_dir_all, write};
 
         const ROOT: &str = "file:///foo/README.md";
 
@@ -5497,6 +5509,26 @@ mod tests {
                 DocumentParser::new(MokaCache::new(0)),
             )
             .validate(&config)
+            .await
+        }
+
+        async fn validate_root_in_file_system(
+            path: &Path,
+        ) -> Result<impl Stream<Item = Result<DocumentOutput, Error>> + use<>, Error> {
+            WebValidator::new(
+                HttpClient::new(
+                    StubHttpClient::new(Default::default()),
+                    StubTimer::new(),
+                    Box::new(MokaCache::new(0)),
+                ),
+                OsFileSystem::new(),
+                DocumentParser::new(MokaCache::new(0)),
+            )
+            .validate(&Config::new(
+                vec![Url::from_file_path(path).unwrap().into()],
+                Default::default(),
+                Default::default(),
+            ))
             .await
         }
 
@@ -5796,9 +5828,74 @@ mod tests {
                 [
                     (ROOT.into(), vec![Ok(())]),
                     (
-                        "file:///foo/bar.md".into(),
-                        vec![Err("file /foo/quux.md not found".into())]
+                        "file:///foo/baz/qux.md".into(),
+                        vec![Err("file /foo/baz/quux.md not found".into())]
                     ),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_symbolic_link_to_file_in_parent_directory() {
+            let mut documents = validate_files(&[
+                ("/foo/.git/HEAD", "".into()),
+                (
+                    "/foo/README.md",
+                    "[baz](bar/baz.md) [foo](bar/index.md)".into(),
+                ),
+                ("/foo/bar/baz.md", "[foo](index.md)".into()),
+                (
+                    "/foo/bar/index.md",
+                    StubEntry::SymbolicLink("../README.md".into()),
+                ),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/bar/baz.md".into(), vec![Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_symbolic_links_to_ancestor_directory() {
+            let mut documents = validate_files(&[
+                ("/foo/.git/HEAD", "".into()),
+                (
+                    "/foo/README.md",
+                    "[foo](bar/README.md) [foo](baz/README.md)".into(),
+                ),
+                ("/foo/bar", StubEntry::SymbolicLink(".".into())),
+                ("/foo/baz", StubEntry::SymbolicLink(".".into())),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Ok(()), Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_file_through_symbolic_link_once() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.md) [baz](baz.md)".into()),
+                ("/foo/bar.md", StubEntry::SymbolicLink("baz.md".into())),
+                ("/foo/baz.md", "".into()),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/baz.md".into(), vec![]),
                 ]
             );
         }
@@ -6189,6 +6286,43 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_ignored_fragment_in_symbolic_link() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    ("/foo/README.md", "[bar](bar.md#qux)".into()),
+                    ("/foo/bar.md", StubEntry::SymbolicLink("baz.md".into())),
+                    ("/foo/baz.md", "".into()),
+                ],
+                Config::new(
+                    vec![ROOT.into()],
+                    Default::default(),
+                    [(
+                        "".into(),
+                        [(
+                            "/foo/bar.md".into(),
+                            SiteConfig::default()
+                                .set_ignored_fragments(vec![Regex::new("^(?:qux)$").unwrap()])
+                                .into(),
+                        )]
+                        .into(),
+                    )]
+                    .into(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/baz.md".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_ignored_fragment_for_site() {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(Default::default()),
@@ -6294,6 +6428,7 @@ mod tests {
         async fn validate_files_in_file_system() {
             let directory = tempdir().unwrap();
             let directory = directory.path();
+            let canonical_directory = canonicalize(directory).await.unwrap();
 
             create_dir_all(directory.join(".git")).await.unwrap();
             create_dir_all(directory.join("bar")).await.unwrap();
@@ -6307,49 +6442,59 @@ mod tests {
             .await
             .unwrap();
 
-            let mut documents = WebValidator::new(
-                HttpClient::new(
-                    StubHttpClient::new(Default::default()),
-                    StubTimer::new(),
-                    Box::new(MokaCache::new(0)),
-                ),
-                OsFileSystem::new(),
-                DocumentParser::new(MokaCache::new(0)),
-            )
-            .validate(&Config::new(
-                vec![
-                    Url::from_file_path(directory.join("README.md"))
-                        .unwrap()
-                        .into(),
-                ],
-                Default::default(),
-                Default::default(),
-            ))
-            .await
-            .unwrap();
+            let mut documents = validate_root_in_file_system(&directory.join("README.md"))
+                .await
+                .unwrap();
 
             assert_eq!(
                 collect_results(&mut documents).await,
                 [
                     (
-                        Url::from_file_path(directory.join("README.md"))
+                        Url::from_file_path(canonical_directory.join("README.md"))
                             .unwrap()
                             .into(),
                         vec![Ok(())]
                     ),
                     (
-                        Url::from_file_path(directory.join("bar/baz.md"))
+                        Url::from_file_path(canonical_directory.join("bar/baz.md"))
                             .unwrap()
                             .into(),
                         vec![
                             Ok(()),
                             Err(format!(
                                 "file {} not found",
-                                directory.join("bar/qux.md").display()
+                                canonical_directory.join("bar/qux.md").display()
                             ))
                         ]
                     ),
                 ]
+            );
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn validate_symbolic_link_to_ancestor_directory_in_file_system() {
+            let directory = tempdir().unwrap();
+            let directory = canonicalize(directory.path()).await.unwrap();
+
+            create_dir_all(directory.join(".git")).await.unwrap();
+            write(directory.join("README.md"), "[foo](bar/README.md)")
+                .await
+                .unwrap();
+            symlink(".", directory.join("bar")).await.unwrap();
+
+            let mut documents = validate_root_in_file_system(&directory.join("README.md"))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    Url::from_file_path(directory.join("README.md"))
+                        .unwrap()
+                        .into(),
+                    vec![Ok(())]
+                )]
             );
         }
 
@@ -6787,6 +6932,64 @@ mod tests {
                         Err("file outside repository".into())
                     ]
                 )]
+            );
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn validate_symbolic_links_outside_repository_in_file_system() {
+            let directory = tempdir().unwrap();
+            let directory = canonicalize(directory.path()).await.unwrap();
+
+            create_dir_all(directory.join("foo/.git")).await.unwrap();
+            create_dir_all(directory.join("baz")).await.unwrap();
+            write(
+                directory.join("foo/README.md"),
+                "[bar](bar.md) [qux](baz/qux.md) [quux](baz/quux.md)",
+            )
+            .await
+            .unwrap();
+            write(directory.join("bar.md"), "").await.unwrap();
+            write(directory.join("baz/qux.md"), "").await.unwrap();
+            symlink(directory.join("bar.md"), directory.join("foo/bar.md"))
+                .await
+                .unwrap();
+            symlink(directory.join("baz"), directory.join("foo/baz"))
+                .await
+                .unwrap();
+
+            let mut documents = validate_root_in_file_system(&directory.join("foo/README.md"))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    Url::from_file_path(directory.join("foo/README.md"))
+                        .unwrap()
+                        .into(),
+                    vec![
+                        Err("file outside repository".into()),
+                        Err("file outside repository".into()),
+                        Err("file outside repository".into())
+                    ]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_circular_symbolic_links() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.md)".into()),
+                ("/foo/bar.md", StubEntry::SymbolicLink("baz.md".into())),
+                ("/foo/baz.md", StubEntry::SymbolicLink("bar.md".into())),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Err("too many symbolic links".into())])]
             );
         }
 

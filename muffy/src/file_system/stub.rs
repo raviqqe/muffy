@@ -3,8 +3,10 @@ use async_trait::async_trait;
 use std::{
     collections::HashMap,
     io::{self, ErrorKind},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+
+const SYMBOLIC_LINK_LIMIT: usize = 8;
 
 #[derive(Clone, Debug)]
 pub enum StubEntry {
@@ -29,23 +31,37 @@ impl StubFileSystem {
         Self { entries }
     }
 
-    fn resolve(&self, path: &Path) -> PathBuf {
-        path.components().fold(PathBuf::new(), |path, component| {
-            let path = path.join(component);
+    fn resolve(&self, path: &Path) -> Result<PathBuf, io::Error> {
+        Ok(self.resolve_with_limit(path, SYMBOLIC_LINK_LIMIT)?.0)
+    }
 
-            if let Some(StubEntry::SymbolicLink(target)) = self.entries.get(&path) {
-                self.resolve(&path.with_file_name(target))
-            } else {
-                path
-            }
-        })
+    fn resolve_with_limit(&self, path: &Path, limit: usize) -> Result<(PathBuf, usize), io::Error> {
+        path.components()
+            .try_fold((PathBuf::new(), limit), |(path, limit), component| {
+                let path = if component == Component::ParentDir {
+                    path.parent().unwrap_or(&path).to_path_buf()
+                } else {
+                    path.join(component)
+                };
+
+                if let Some(StubEntry::SymbolicLink(target)) = self.entries.get(&path) {
+                    self.resolve_with_limit(
+                        &path.with_file_name(target),
+                        limit
+                            .checked_sub(1)
+                            .ok_or_else(|| io::Error::other("too many symbolic links"))?,
+                    )
+                } else {
+                    Ok((path, limit))
+                }
+            })
     }
 }
 
 #[async_trait]
 impl FileSystem for StubFileSystem {
     async fn canonicalize(&self, path: &Path) -> Result<Option<PathBuf>, io::Error> {
-        let path = self.resolve(path);
+        let path = self.resolve(path)?;
 
         Ok(self
             .entries
@@ -66,7 +82,7 @@ impl FileSystem for StubFileSystem {
     }
 
     async fn read(&self, path: &Path) -> Result<Vec<u8>, io::Error> {
-        match self.entries.get(&self.resolve(path)) {
+        match self.entries.get(&self.resolve(path)?) {
             Some(StubEntry::File(content)) => Ok(content.clone()),
             _ => Err(ErrorKind::NotFound.into()),
         }
