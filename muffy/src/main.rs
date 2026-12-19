@@ -581,10 +581,34 @@ mod tests {
     }
 
     #[test]
-    fn fail_on_invalid_check_site_url() {
-        let Command::CheckSite(arguments) = Arguments::parse_from(["command", "check-site", "foo"])
-            .command
-            .unwrap()
+    fn compile_check_site_config_with_url() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "https://foo.com"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let config = compile_check_site_config(&arguments).unwrap();
+
+        assert_eq!(
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
+            vec!["https://foo.com/"]
+        );
+        assert!(
+            config
+                .site(&Url::parse("https://foo.com/").unwrap())
+                .recursive()
+        );
+    }
+
+    #[test]
+    fn compile_check_site_config_with_invalid_url() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "https://"])
+                .command
+                .unwrap()
         else {
             panic!()
         };
@@ -593,7 +617,7 @@ mod tests {
             compile_check_site_config(&arguments)
                 .unwrap_err()
                 .to_string(),
-            "relative URL without a base"
+            "empty host"
         );
     }
 
