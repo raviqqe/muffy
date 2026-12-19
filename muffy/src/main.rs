@@ -5,14 +5,14 @@ use core::{error::Error, str::FromStr};
 use dirs::cache_dir;
 use duration_string::DurationString;
 use fjall::Database;
-use futures::StreamExt;
+use futures::{StreamExt, future::try_join_all};
 use http::{HeaderName, HeaderValue, StatusCode};
 use itertools::Itertools;
 use muffy::{
     CacheConfig, ClockTimer, ConcurrencyConfig, Config, DocumentParser, FjallCache, HttpClient,
-    MarkupConfig, MokaCache, RateLimitConfig, RenderFormat, RenderOptions, ReqwestHttpClient,
-    RetryConfig, RetryDurationConfig, SchemeConfig, SiteConfig, SiteRateLimitConfig, StatusConfig,
-    WebValidator,
+    MarkupConfig, MokaCache, OsFileSystem, RateLimitConfig, RenderFormat, RenderOptions,
+    ReqwestHttpClient, RetryConfig, RetryDurationConfig, SchemeConfig, SiteConfig,
+    SiteRateLimitConfig, StatusConfig, WebValidator,
 };
 use regex::Regex;
 use rlimit::{Resource, getrlimit, increase_nofile_limit};
@@ -27,10 +27,9 @@ use tabled::{
     settings::{Color, Style, themes::Colorization},
 };
 use tokio::{
-    fs::{create_dir_all, remove_dir_all, try_exists, write},
+    fs::{canonicalize, create_dir_all, remove_dir_all, try_exists, write},
     io::{AsyncWriteExt, stdout},
 };
-use url::Url;
 
 const CONFIG_FILE: &str = "muffy.toml";
 const DATABASE_DIRECTORY: &str = "muffy";
@@ -70,7 +69,7 @@ struct Arguments {
 enum Command {
     /// Validates websites with a configuration file.
     Check(CheckArguments),
-    /// Validates a website.
+    /// Validates a website or local Markdown files.
     CheckSite(Box<CheckSiteArguments>),
     /// Manages the persistent cache.
     Cache(CacheArguments),
@@ -87,7 +86,7 @@ struct CheckArguments {
 
 #[derive(clap::Args, Debug)]
 struct CheckSiteArguments {
-    /// Website URLs.
+    /// Website URLs or local Markdown files.
     #[arg(required(true))]
     url: Vec<String>,
     /// Use a persistent cache.
@@ -211,15 +210,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 }
             };
 
+            run_config(&compile_check_config(&config_file).await?, format, verbose).await
+        }
+        Command::CheckSite(sub_arguments) => {
             run_config(
-                &muffy::compile_config(muffy::read_config(&config_file).await?)?,
+                &compile_check_site_config(&sub_arguments, &current_dir()?).await?,
                 format,
                 verbose,
             )
             .await
-        }
-        Command::CheckSite(sub_arguments) => {
-            run_config(&compile_check_site_config(&sub_arguments)?, format, verbose).await
         }
         Command::Init => initialize_config(&current_dir()?).await,
     }
@@ -251,6 +250,7 @@ async fn run_config(
         )
         .set_concurrency(config.concurrency())
         .set_rate_limit(config.rate_limit()),
+        OsFileSystem::new(),
         DocumentParser::new(MokaCache::new(INITIAL_CACHE_CAPACITY)),
     );
 
@@ -352,7 +352,22 @@ async fn initialize_config(directory: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, Box<dyn Error>> {
+async fn compile_check_config(file: &Path) -> Result<Config, Box<dyn Error>> {
+    Ok(muffy::compile_config(muffy::read_config(file).await?)?
+        .set_root_directory(canonicalize(file).await?.parent().map(ToOwned::to_owned)))
+}
+
+async fn compile_check_site_config(
+    arguments: &CheckSiteArguments,
+    directory: &Path,
+) -> Result<Config, Box<dyn Error>> {
+    let roots = try_join_all(
+        arguments
+            .url
+            .iter()
+            .map(|url| muffy::parse_root(url, directory)),
+    )
+    .await?;
     let site = SiteConfig::default()
         .set_cache(
             CacheConfig::default()
@@ -421,14 +436,10 @@ fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, B
         );
 
     Ok(Config::new(
-        arguments.url.to_vec(),
+        roots.iter().map(ToString::to_string).collect(),
         site.clone().into(),
-        arguments
-            .url
+        roots
             .iter()
-            .map(|url| Url::parse(url))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
             .sorted_by_key(|url| url.host_str().map(ToOwned::to_owned))
             .chunk_by(|url| url.host_str().unwrap_or_default().to_string())
             .into_iter()
@@ -449,13 +460,16 @@ fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, B
             arguments.rate_limit_count,
             *arguments.rate_limit_window,
         ))),
-    ))
+    )
+    .set_root_directory(Some(canonicalize(directory).await?)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::time::Duration;
+    use tempfile::tempdir;
+    use url::Url;
 
     #[test]
     fn parse_default_open_file_limit_argument() {
@@ -579,6 +593,102 @@ mod tests {
         assert!(arguments.experimental_validation);
     }
 
+    #[tokio::test]
+    async fn compile_check_site_config_with_url() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "https://foo.com"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let directory = tempdir().unwrap();
+
+        let config = compile_check_site_config(&arguments, directory.path())
+            .await
+            .unwrap();
+
+        assert_eq!(config.roots().collect::<Vec<_>>(), vec!["https://foo.com/"]);
+        assert!(
+            config
+                .site(&Url::parse("https://foo.com/").unwrap())
+                .recursive()
+        );
+    }
+
+    #[tokio::test]
+    async fn compile_check_site_config_with_file() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "foo.md"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let url = Url::from_file_path(directory.join("foo.md")).unwrap();
+
+        let config = compile_check_site_config(&arguments, &directory)
+            .await
+            .unwrap();
+
+        assert_eq!(config.roots().collect::<Vec<_>>(), vec![url.as_str()]);
+        assert!(config.site(&url).recursive());
+    }
+
+    #[tokio::test]
+    async fn compile_check_site_config_with_url_and_file() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "https://foo.com", "foo.md"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+
+        assert_eq!(
+            compile_check_site_config(&arguments, &directory)
+                .await
+                .unwrap()
+                .roots()
+                .collect::<Vec<_>>(),
+            vec![
+                "https://foo.com/",
+                Url::from_file_path(directory.join("foo.md"))
+                    .unwrap()
+                    .as_str()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn compile_check_site_config_with_root_directory() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "foo.md"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let directory = tempdir().unwrap();
+        let directory = directory.path();
+
+        assert_eq!(
+            compile_check_site_config(&arguments, directory)
+                .await
+                .unwrap()
+                .root_directory(),
+            Some(canonicalize(directory).await.unwrap().as_path())
+        );
+    }
+
     #[test]
     fn parse_cache_path_arguments() {
         let Command::Cache(arguments) = Arguments::parse_from(["command", "cache", "path"])
@@ -614,6 +724,7 @@ mod tests {
 
     mod check {
         use super::*;
+        use indoc::indoc;
 
         #[test]
         fn parse_none() {
@@ -638,11 +749,51 @@ mod tests {
 
             assert_eq!(arguments.config, Some("config.toml".into()));
         }
+
+        #[tokio::test]
+        async fn set_root_directory() {
+            let directory = tempdir().unwrap();
+            let directory = directory.path();
+            let file = directory.join(CONFIG_FILE);
+
+            write(&file, "[sites]").await.unwrap();
+
+            assert_eq!(
+                compile_check_config(&file).await.unwrap().root_directory(),
+                Some(canonicalize(directory).await.unwrap().as_path())
+            );
+        }
+
+        #[tokio::test]
+        async fn set_root_directory_with_extended_config_file() {
+            let directory = tempdir().unwrap();
+            let directory = directory.path();
+            let file = directory.join("foo").join(CONFIG_FILE);
+
+            create_dir_all(directory.join("foo")).await.unwrap();
+            create_dir_all(directory.join("bar")).await.unwrap();
+            write(
+                &file,
+                indoc! {r#"
+                    extend = "../bar/muffy.toml"
+                    [sites]
+                "#},
+            )
+            .await
+            .unwrap();
+            write(directory.join("bar").join(CONFIG_FILE), "[sites]")
+                .await
+                .unwrap();
+
+            assert_eq!(
+                compile_check_config(&file).await.unwrap().root_directory(),
+                Some(canonicalize(directory.join("foo")).await.unwrap().as_path())
+            );
+        }
     }
 
     mod init {
         use super::*;
-        use tempfile::tempdir;
         use tokio::fs::read_to_string;
 
         async fn initialize(directory: &Path) -> Config {

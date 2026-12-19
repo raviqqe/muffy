@@ -10,8 +10,10 @@ mod document_type;
 mod element;
 mod element_output;
 mod error;
+mod file_system;
 mod http_client;
 mod item_output;
+mod markdown;
 mod metrics;
 mod rate_limiter;
 mod render;
@@ -28,6 +30,7 @@ pub use self::{
     document_output::DocumentOutput,
     document_parser::DocumentParser,
     error::{Error, ItemError},
+    file_system::{FileSystem, FileType, OsFileSystem},
     http_client::{BareHttpClient, HttpClient, ReqwestHttpClient},
     metrics::Metrics,
     rate_limiter::RateLimiter,
