@@ -7,7 +7,7 @@ use muffy_document::document::{Document, Element, Node};
 use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
 
-pub const EXTENSIONS: &[&str] = &["markdown", "md", "mdown", "mkdn"];
+pub const EXTENSIONS: &[&str] = &["markdown", "md"];
 pub const MEDIA_TYPE: &str = "text/markdown";
 
 // GitHub escapes these tags, which would otherwise hide the rest of documents.

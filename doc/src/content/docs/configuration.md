@@ -130,7 +130,7 @@ Muffy checks links in such files and resolves them in the same way as GitHub doe
 - Links starting with `/` are relative to the root directory of a repository, which is the closest ancestor directory that contains a `.git` directory or file.
 - Fragments of links to Markdown files must match anchors of headings, or `id` or `name` attributes of HTML elements in them.
 
-Muffy also validates local Markdown files that those files link to recursively. It validates each file once at its real path, with symbolic links resolved. Markdown files are regular files with the `.md`, `.markdown`, `.mdown`, or `.mkdn` extension. For the other local files, such as directories, Muffy checks only that they exist. Links in Markdown files in a repository to files outside it are errors, including ones through symbolic links.
+Muffy also validates local Markdown files that those files link to recursively. It validates each file once at its real path, with symbolic links resolved. Markdown files are regular files with the `.md` or `.markdown` extension. For the other local files, such as directories, Muffy checks only that they exist. Links in Markdown files in a repository to files outside it are errors, including ones through symbolic links.
 
 Only relative links and links starting with `/` in local Markdown files can refer to local files. Links with the `file` scheme are always errors in any document, including local Markdown files.
 
