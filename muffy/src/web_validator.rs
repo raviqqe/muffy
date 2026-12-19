@@ -2,7 +2,7 @@ mod context;
 
 use self::context::Context;
 use crate::{
-    config::{Config, FILE_SCHEME},
+    config::Config,
     document_output::DocumentOutput,
     document_parser::DocumentParser,
     document_type::DocumentType,
@@ -43,6 +43,7 @@ type ElementFuture = (Element, Vec<JoinHandle<Result<ItemOutput, ItemError>>>);
 const JOB_CAPACITY: usize = 1 << 16;
 const JOB_COMPLETION_BUFFER: usize = 1 << 8;
 
+pub(crate) const FILE_SCHEME: &str = "file";
 const DATA_SCHEME: &str = "data";
 const DOCUMENT_SCHEMES: &[&str] = &[FILE_SCHEME, "http", "https"];
 const SVG_MEDIA_TYPE: &str = "image/svg+xml";

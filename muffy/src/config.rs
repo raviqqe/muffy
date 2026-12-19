@@ -7,6 +7,7 @@ pub use self::{
     serde::{SerializableConfig, compile_config},
     toml::read_config,
 };
+use crate::web_validator::FILE_SCHEME;
 use alloc::sync::Arc;
 use core::{cmp::Reverse, ops::Deref, time::Duration};
 use http::{HeaderMap, StatusCode};
@@ -28,7 +29,6 @@ pub const DEFAULT_MAX_REDIRECTS: usize = 16;
 /// A default HTTP timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) const FILE_SCHEME: &str = "file";
 const DEFAULT_MINIMUM_CONCURRENCY: usize = 256;
 
 /// Returns a default concurrency.
