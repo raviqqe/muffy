@@ -69,7 +69,7 @@ struct Arguments {
 enum Command {
     /// Validates websites with a configuration file.
     Check(CheckArguments),
-    /// Validates a website or local Markdown files.
+    /// Validates a website or local files.
     CheckSite(Box<CheckSiteArguments>),
     /// Manages the persistent cache.
     Cache(CacheArguments),
@@ -86,7 +86,7 @@ struct CheckArguments {
 
 #[derive(clap::Args, Debug)]
 struct CheckSiteArguments {
-    /// Website URLs or local Markdown files.
+    /// Website URLs or local files.
     #[arg(required(true))]
     url: Vec<String>,
     /// Use a persistent cache.

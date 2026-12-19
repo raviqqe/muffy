@@ -92,7 +92,7 @@ impl WebValidator {
         Self(self.0.clone())
     }
 
-    /// Validates websites and local Markdown files recursively.
+    /// Validates websites and local files recursively.
     pub async fn validate(
         &self,
         config: &Config,

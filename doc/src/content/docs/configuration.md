@@ -71,7 +71,7 @@ Muffy checks that fragments of link URLs (e.g. `#foo`) exist in target documents
 | `rate_limit`        | [Rate limit options](#rate_limit) applied to requests to a site. | None                |
 | `recurse`           | Whether to crawl pages under root URLs recursively.              | `false`             |
 | `retry`             | [Retry options](#sitesnameretry)                                 |                     |
-| `roots`             | Root URLs or paths of local Markdown files of a site.            | None                |
+| `roots`             | Root URLs or paths of local files of a site.                     | None                |
 | `schemes`           | URL schemes to accept.                                           | `["http", "https"]` |
 | `statuses`          | Response status codes to accept.                                 | `[200]`             |
 | `timeout`           | A [duration](#durations) of a request timeout.                   | `"30s"`             |
@@ -114,9 +114,9 @@ The patterns are regular expressions that must match full element or attribute n
 | `ignored_attributes` | Patterns of attribute names to ignore. | `[]`    |
 | `ignored_elements`   | Patterns of element names to ignore.   | `[]`    |
 
-## Local Markdown files
+## Local files
 
-The `roots` field of a site also accepts paths of local Markdown files, which are relative to the configuration file that contains them. As with root URLs, Muffy validates those files only in sites with the `recurse` option enabled.
+The `roots` field of a site also accepts paths of local files, which are relative to the configuration file that contains them. As with root URLs, Muffy validates those files only in sites with the `recurse` option enabled.
 
 ```toml
 [sites.documents]
@@ -124,7 +124,7 @@ roots = ["README.md"]
 recurse = true
 ```
 
-Muffy checks links in such files and resolves them in the same way as GitHub does in repositories:
+Muffy checks links in Markdown files and resolves them in the same way as GitHub does in repositories:
 
 - Relative links are relative to the files that contain them.
 - Links starting with `/` are relative to the root directory, which is the directory of the configuration file that `muffy check` starts from, not of the files it extends, or the current directory for the `muffy check-site` subcommand.
