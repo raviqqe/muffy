@@ -459,7 +459,7 @@ pub fn compile_config(config: SerializableConfig) -> Result<super::Config, Confi
             .keys()
             .filter(|name| recursion[**name])
             .flat_map(|name| &roots[name])
-            .map(|url| url.to_string())
+            .cloned()
             .collect(),
         default_name
             .and_then(|name| configs.get(name).cloned())
@@ -813,7 +813,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            config.roots().sorted().collect::<Vec<_>>(),
+            config.roots().map(Url::as_str).sorted().collect::<Vec<_>>(),
             vec!["https://foo.com/"]
         );
 
@@ -1025,7 +1025,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            config.roots().sorted().collect::<Vec<_>>(),
+            config.roots().map(Url::as_str).sorted().collect::<Vec<_>>(),
             vec![
                 "https://bar.com/",
                 "https://foo.com/",
@@ -1080,7 +1080,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            config.roots().collect::<Vec<_>>(),
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
             vec!["file:///foo/README.md"]
         );
         assert_eq!(config.sites().keys().collect::<Vec<_>>(), [""]);
@@ -1187,7 +1187,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            config.roots().sorted().collect::<Vec<_>>(),
+            config.roots().map(Url::as_str).sorted().collect::<Vec<_>>(),
             vec!["https://foo.com/",]
         );
         assert_eq!(config.ignored_links().count(), 0);
@@ -1399,7 +1399,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            config.roots().sorted().collect::<Vec<_>>(),
+            config.roots().map(Url::as_str).sorted().collect::<Vec<_>>(),
             vec!["https://bar.com/",]
         );
         assert_eq!(

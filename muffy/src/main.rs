@@ -436,10 +436,10 @@ async fn compile_check_site_config(
         );
 
     Ok(Config::new(
-        roots.iter().map(ToString::to_string).collect(),
+        roots.clone(),
         site.clone().into(),
         roots
-            .iter()
+            .into_iter()
             .sorted_by_key(|url| url.host_str().map(ToOwned::to_owned))
             .chunk_by(|url| url.host_str().unwrap_or_default().to_string())
             .into_iter()
@@ -609,7 +609,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(config.roots().collect::<Vec<_>>(), vec!["https://foo.com/"]);
+        assert_eq!(
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
+            vec!["https://foo.com/"]
+        );
         assert!(
             config
                 .site(&Url::parse("https://foo.com/").unwrap())
@@ -635,7 +638,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(config.roots().collect::<Vec<_>>(), vec![url.as_str()]);
+        assert_eq!(
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
+            vec![url.as_str()]
+        );
         assert!(config.site(&url).recursive());
     }
 
@@ -657,6 +663,7 @@ mod tests {
                 .await
                 .unwrap()
                 .roots()
+                .map(Url::as_str)
                 .collect::<Vec<_>>(),
             vec![
                 "https://foo.com/",
@@ -686,6 +693,27 @@ mod tests {
                 .unwrap()
                 .root_directory(),
             Some(canonicalize(directory).await.unwrap().as_path())
+        );
+    }
+
+    #[tokio::test]
+    async fn compile_check_site_config_with_invalid_url() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "https://"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+
+        let directory = tempdir().unwrap();
+
+        assert_eq!(
+            compile_check_site_config(&arguments, directory.path())
+                .await
+                .unwrap_err()
+                .to_string(),
+            "empty host"
         );
     }
 
@@ -823,7 +851,7 @@ mod tests {
 
             assert!(config.persistent_cache());
             assert_eq!(
-                config.roots().collect::<Vec<_>>(),
+                config.roots().map(Url::as_str).collect::<Vec<_>>(),
                 vec!["https://example.com/"]
             );
             assert!(config.sites().get("example.com").unwrap()[0].1.recursive());

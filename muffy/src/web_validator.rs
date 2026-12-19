@@ -100,11 +100,10 @@ impl WebValidator {
         let (sender, receiver) = channel(JOB_CAPACITY);
         let context = Arc::new(Context::new(sender, config.clone()));
 
-        try_join_all(
-            config
-                .roots()
-                .map(|url| self.cloned().validate_root(context.clone(), url.into())),
-        )
+        try_join_all(config.roots().map(|url| {
+            self.cloned()
+                .validate_root(context.clone(), url.to_string())
+        }))
         .await?;
 
         Ok(ReceiverStream::new(receiver)
@@ -1228,7 +1227,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec![url.to_string()],
+            vec![url.clone()],
             Default::default(),
             [(
                 url.host_str().unwrap_or_default().into(),
@@ -2206,7 +2205,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec!["https://foo.com".into()],
+            vec![Url::parse("https://foo.com").unwrap()],
             SiteConfig::default()
                 .set_cache(CacheConfig::default().set_max_age(Duration::from_hours(1)))
                 .set_max_redirects(1)
@@ -2295,7 +2294,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec![url.as_str().into()],
+            vec![url.clone()],
             Default::default(),
             [(
                 url.host_str().unwrap_or_default().into(),
@@ -2595,7 +2594,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec![url.as_str().into()],
+            vec![url.clone()],
             SiteConfig::default().into(),
             [(
                 url.host_str().unwrap_or_default().into(),
@@ -2666,7 +2665,7 @@ mod tests {
         )
         .validate(
             &Config::new(
-                vec![url.as_str().into()],
+                vec![url.clone()],
                 Default::default(),
                 [(
                     url.host_str().unwrap_or_default().into(),
@@ -2727,7 +2726,7 @@ mod tests {
         )
         .validate(
             &Config::new(
-                vec![url.as_str().into()],
+                vec![url.clone()],
                 Default::default(),
                 [(
                     url.host_str().unwrap_or_default().into(),
@@ -2794,7 +2793,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec![url.as_str().into()],
+            vec![url.clone()],
             site.clone().into(),
             [(
                 url.host_str().unwrap_or_default().into(),
@@ -2858,7 +2857,7 @@ mod tests {
         )
         .validate(
             &Config::new(
-                vec![url.as_str().into()],
+                vec![url.clone()],
                 Default::default(),
                 [(
                     url.host_str().unwrap_or_default().into(),
@@ -5344,7 +5343,7 @@ mod tests {
             )
             .validate(
                 &Config::new(
-                    vec![url.to_string()],
+                    vec![url.clone()],
                     Default::default(),
                     [(
                         url.host_str().unwrap_or_default().into(),
@@ -5446,8 +5445,12 @@ mod tests {
             validate_files_with_config(
                 StubHttpClient::new(Default::default()),
                 files,
-                Config::new(vec![ROOT.into()], Default::default(), Default::default())
-                    .set_root_directory(Some("/foo".into())),
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                )
+                .set_root_directory(Some("/foo".into())),
             )
             .await
         }
@@ -5489,7 +5492,7 @@ mod tests {
             )
             .validate(
                 &Config::new(
-                    vec![Url::from_file_path(path).unwrap().into()],
+                    vec![Url::from_file_path(path).unwrap()],
                     Default::default(),
                     Default::default(),
                 )
@@ -5701,7 +5704,11 @@ mod tests {
                     ("/bar.md", ""),
                     ("/baz.md", ""),
                 ],
-                Config::new(vec![ROOT.into()], Default::default(), Default::default()),
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                ),
             )
             .await
             .unwrap();
@@ -6228,7 +6235,7 @@ mod tests {
                 StubHttpClient::new(Default::default()),
                 &[("/foo/README.md", "[bar](bar.md#baz)"), ("/foo/bar.md", "")],
                 Config::new(
-                    vec![ROOT.into()],
+                    vec![Url::parse(ROOT).unwrap()],
                     SiteConfig::default()
                         .set_ignored_fragments(vec![Regex::new("^(?:baz)$").unwrap()])
                         .into(),
@@ -6257,7 +6264,7 @@ mod tests {
                     ("/foo/baz.md", "".into()),
                 ],
                 Config::new(
-                    vec![ROOT.into()],
+                    vec![Url::parse(ROOT).unwrap()],
                     Default::default(),
                     [(
                         "".into(),
@@ -6294,7 +6301,7 @@ mod tests {
                     ("/foo/qux.md", ""),
                 ],
                 Config::new(
-                    vec![ROOT.into()],
+                    vec![Url::parse(ROOT).unwrap()],
                     Default::default(),
                     [(
                         "".into(),
@@ -6467,7 +6474,11 @@ mod tests {
                     "/foo/README.md",
                     "[bar](https://bar.com) <https://bar.com/>",
                 )],
-                Config::new(vec![ROOT.into()], Default::default(), Default::default()),
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                ),
             )
             .await
             .unwrap();
@@ -6499,7 +6510,11 @@ mod tests {
                     .into(),
                 ),
                 &[("/foo/README.md", "[bar](https://bar.com)")],
-                Config::new(vec![ROOT.into()], Default::default(), Default::default()),
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                ),
             )
             .await
             .unwrap();
@@ -6580,8 +6595,12 @@ mod tests {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(Default::default()),
                 &[("/foo/README.md", "[bar](bar.md) [baz](baz.md)")],
-                Config::new(vec![ROOT.into()], Default::default(), Default::default())
-                    .set_ignored_links(vec![Regex::new("bar").unwrap()]),
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                )
+                .set_ignored_links(vec![Regex::new("bar").unwrap()]),
             )
             .await
             .unwrap();
@@ -6601,7 +6620,7 @@ mod tests {
                 StubHttpClient::new(Default::default()),
                 &[("/foo/bar.txt", "[baz](baz.md)")],
                 Config::new(
-                    vec!["file:///foo/bar.txt".into()],
+                    vec![Url::parse("file:///foo/bar.txt").unwrap()],
                     Default::default(),
                     Default::default(),
                 ),
@@ -6618,7 +6637,7 @@ mod tests {
                 StubHttpClient::new(Default::default()),
                 &[("/foo/README.md", "[bar](bar.md)")],
                 Config::new(
-                    vec!["file:///foo/".into()],
+                    vec![Url::parse("file:///foo/").unwrap()],
                     Default::default(),
                     Default::default(),
                 ),
@@ -6645,7 +6664,7 @@ mod tests {
                     StubHttpClient::new(Default::default()),
                     &[("/foo/README.md", "")],
                     Config::new(
-                        vec!["file://bar/foo/README.md".into()],
+                        vec![Url::parse("file://bar/foo/README.md").unwrap()],
                         Default::default(),
                         Default::default(),
                     ),
@@ -6662,7 +6681,7 @@ mod tests {
                     StubHttpClient::new(Default::default()),
                     &[("/bar.md", "")],
                     Config::new(
-                        vec!["file:///bar.md".into()],
+                        vec![Url::parse("file:///bar.md").unwrap()],
                         Default::default(),
                         Default::default(),
                     )
@@ -6791,7 +6810,7 @@ mod tests {
                 StubHttpClient::new(Default::default()),
                 &[("/foo/README.md", "[bar](bar.md#baz)"), ("/foo/bar.md", "")],
                 Config::new(
-                    vec![ROOT.into()],
+                    vec![Url::parse(ROOT).unwrap()],
                     SiteConfig::default()
                         .set_ignored_fragments(vec![Regex::new("^(?:qux)$").unwrap()])
                         .into(),
@@ -6989,7 +7008,7 @@ mod tests {
                     ("/foo/bar.md", ""),
                 ],
                 Config::new(
-                    vec![ROOT.into()],
+                    vec![Url::parse(ROOT).unwrap()],
                     SiteConfig::default()
                         .set_scheme(SchemeConfig::new(["file".into()].into()))
                         .into(),

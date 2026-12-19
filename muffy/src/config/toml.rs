@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(site[0].1.max_redirects(), 10);
         assert!(site[0].1.recursive());
         assert_eq!(
-            config.roots().collect::<Vec<_>>(),
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
             vec!["https://example.com/"]
         );
     }
@@ -160,6 +160,7 @@ mod tests {
             compile_config(read_config(&file).await.unwrap())
                 .unwrap()
                 .roots()
+                .map(Url::as_str)
                 .sorted()
                 .collect::<Vec<_>>(),
             vec![
@@ -207,6 +208,7 @@ mod tests {
             compile_config(read_config(&child_file).await.unwrap())
                 .unwrap()
                 .roots()
+                .map(Url::as_str)
                 .sorted()
                 .collect::<Vec<_>>(),
             vec![
@@ -244,6 +246,7 @@ mod tests {
             compile_config(read_config(&file).await.unwrap())
                 .unwrap()
                 .roots()
+                .map(Url::as_str)
                 .collect::<Vec<_>>(),
             vec![
                 Url::from_file_path(
@@ -283,7 +286,10 @@ mod tests {
         let config = compile_config(read_config(&file).await.unwrap()).unwrap();
         let url = Url::from_file_path(directory.join("foo/README.md")).unwrap();
 
-        assert_eq!(config.roots().collect::<Vec<_>>(), vec![url.as_str()]);
+        assert_eq!(
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
+            vec![url.as_str()]
+        );
         assert_eq!(config.site(&url).ignored_fragments().len(), 1);
     }
 
