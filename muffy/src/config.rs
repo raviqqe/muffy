@@ -143,7 +143,7 @@ impl Config {
         &self.rate_limit
     }
 
-    /// Returns a root directory of local files.
+    /// Returns a canonical root directory of local files.
     pub fn root_directory(&self) -> Option<&Path> {
         self.root_directory.as_deref()
     }
@@ -172,7 +172,7 @@ impl Config {
         self
     }
 
-    /// Sets a root directory of local files as a canonical path.
+    /// Sets a canonical root directory of local files.
     pub fn set_root_directory(mut self, directory: Option<PathBuf>) -> Self {
         self.root_directory = directory;
         self

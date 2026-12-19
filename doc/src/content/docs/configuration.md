@@ -127,8 +127,10 @@ recurse = true
 Muffy checks links in such files and resolves them in the same way as GitHub does in repositories:
 
 - Relative links are relative to the files that contain them.
-- Links starting with `/` are relative to the root directory, which is the directory of the configuration file, or the current directory for the `muffy check-site` subcommand.
+- Links starting with `/` are relative to the root directory, which is the directory of the configuration file that `muffy check` starts from, not of the files it extends, or the current directory for the `muffy check-site` subcommand.
 - Fragments of links to Markdown files must match anchors of headings, or `id` or `name` attributes of HTML elements in them.
+
+To resolve links starting with `/` as GitHub does, put the configuration file in the root directory of a repository, or run `muffy check-site` there.
 
 Muffy also validates local Markdown files that those files link to recursively. It validates each file once at its real path, with symbolic links resolved. Markdown files are regular files with the `.md` or `.markdown` extension. For the other local files, such as directories, Muffy checks only that they exist. Links in Markdown files to files outside the root directory are errors, including ones through symbolic links. So are local roots outside it.
 

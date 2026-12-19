@@ -139,7 +139,7 @@ pub enum ItemError {
     /// A file not found.
     FileNotFound(PathBuf),
     /// A file outside a root directory.
-    FileOutsideRootDirectory,
+    FileOutsideRootDirectory(PathBuf),
     /// An HTTP client error.
     HttpClient(HttpClientError),
     /// An error status code in an HTTP response.
@@ -196,7 +196,9 @@ impl Display for ItemError {
             Self::FileNotFound(path) => {
                 write!(formatter, "file {} not found", path.display())
             }
-            Self::FileOutsideRootDirectory => write!(formatter, "file outside root directory"),
+            Self::FileOutsideRootDirectory(path) => {
+                write!(formatter, "file {} outside root directory", path.display())
+            }
             Self::HttpClient(error) => write!(formatter, "{error}"),
             Self::HttpStatus(status) => write!(formatter, "invalid status {status}"),
             Self::InvalidNamespace { actual, expected } => {
@@ -312,8 +314,11 @@ mod tests {
     #[test]
     fn display_item_file_outside_root_directory_error() {
         assert_eq!(
-            format!("{}", ItemError::FileOutsideRootDirectory),
-            "file outside root directory"
+            format!(
+                "{}",
+                ItemError::FileOutsideRootDirectory("/foo/bar.md".into())
+            ),
+            "file /foo/bar.md outside root directory"
         );
     }
 

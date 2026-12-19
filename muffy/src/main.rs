@@ -461,13 +461,7 @@ async fn compile_check_site_config(
             *arguments.rate_limit_window,
         ))),
     )
-    // We keep a directory we cannot resolve as validation of websites does not
-    // need it.
-    .set_root_directory(Some(
-        canonicalize(directory)
-            .await
-            .unwrap_or_else(|_| directory.into()),
-    )))
+    .set_root_directory(Some(canonicalize(directory).await?)))
 }
 
 #[cfg(test)]
@@ -609,7 +603,9 @@ mod tests {
             panic!()
         };
 
-        let config = compile_check_site_config(&arguments, Path::new("/bar"))
+        let directory = tempdir().unwrap();
+
+        let config = compile_check_site_config(&arguments, directory.path())
             .await
             .unwrap();
 
@@ -631,20 +627,16 @@ mod tests {
             panic!()
         };
 
-        let config = compile_check_site_config(&arguments, Path::new("/bar"))
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let url = Url::from_file_path(directory.join("foo.md")).unwrap();
+
+        let config = compile_check_site_config(&arguments, &directory)
             .await
             .unwrap();
 
-        assert_eq!(
-            config.roots().collect::<Vec<_>>(),
-            vec!["file:///bar/foo.md"]
-        );
-        assert!(
-            config
-                .site(&Url::parse("file:///bar/foo.md").unwrap())
-                .recursive()
-        );
-        assert_eq!(config.root_directory(), Some(Path::new("/bar")));
+        assert_eq!(config.roots().collect::<Vec<_>>(), vec![url.as_str()]);
+        assert!(config.site(&url).recursive());
     }
 
     #[tokio::test]
@@ -657,13 +649,21 @@ mod tests {
             panic!()
         };
 
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+
         assert_eq!(
-            compile_check_site_config(&arguments, Path::new("/bar"))
+            compile_check_site_config(&arguments, &directory)
                 .await
                 .unwrap()
                 .roots()
                 .collect::<Vec<_>>(),
-            vec!["https://foo.com/", "file:///bar/foo.md"]
+            vec![
+                "https://foo.com/",
+                Url::from_file_path(directory.join("foo.md"))
+                    .unwrap()
+                    .as_str()
+            ]
         );
     }
 

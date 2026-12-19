@@ -374,7 +374,7 @@ impl WebValidator {
         if let Some(directory) = context.config().root_directory()
             && !self.is_in_root_directory(&path, directory).await?
         {
-            return Err(ItemError::FileOutsideRootDirectory);
+            return Err(ItemError::FileOutsideRootDirectory(path));
         }
 
         let Some(file_type) = self.0.file_system.file_type(&path).await? else {
@@ -5700,18 +5700,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_to_root_directory() {
-            let mut documents = validate_files(&[("/foo/README.md", "[foo](/) [foo](.)")])
-                .await
-                .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Ok(()), Ok(())])]
-            );
-        }
-
-        #[tokio::test]
         async fn validate_links_without_root_directory() {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(Default::default()),
@@ -5732,6 +5720,18 @@ mod tests {
                     ("file:///baz.md".into(), vec![]),
                     (ROOT.into(), vec![Ok(()), Ok(())]),
                 ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_root_directory() {
+            let mut documents = validate_files(&[("/foo/README.md", "[foo](/) [foo](.)")])
+                .await
+                .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Ok(()), Ok(())])]
             );
         }
 
@@ -6710,7 +6710,8 @@ mod tests {
                     .set_root_directory(Some("/foo".into())),
                 )
                 .await,
-                Err(Error::Item(ItemError::FileOutsideRootDirectory))
+                Err(Error::Item(ItemError::FileOutsideRootDirectory(path)))
+                    if path == Path::new("/bar.md")
             ));
         }
 
@@ -6862,8 +6863,8 @@ mod tests {
                 [(
                     ROOT.into(),
                     vec![
-                        Err("file outside root directory".into()),
-                        Err("file outside root directory".into())
+                        Err("file /bar.md outside root directory".into()),
+                        Err("file /baz.md outside root directory".into())
                     ]
                 )]
             );
@@ -6881,7 +6882,10 @@ mod tests {
 
             assert_eq!(
                 collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Err("file outside root directory".into())])]
+                [(
+                    ROOT.into(),
+                    vec![Err("file /foo/bar.md outside root directory".into())]
+                )]
             );
         }
 
@@ -6903,8 +6907,8 @@ mod tests {
                 [(
                     ROOT.into(),
                     vec![
-                        Err("file outside root directory".into()),
-                        Err("file outside root directory".into())
+                        Err("file /foo/bar/qux.md outside root directory".into()),
+                        Err("file /foo/bar/quux.md outside root directory".into())
                     ]
                 )]
             );
@@ -6922,7 +6926,10 @@ mod tests {
 
             assert_eq!(
                 collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Err("file outside root directory".into())])]
+                [(
+                    ROOT.into(),
+                    vec![Err("file /bar/qux.md outside root directory".into())]
+                )]
             );
         }
 
@@ -6963,9 +6970,18 @@ mod tests {
                         .unwrap()
                         .into(),
                     vec![
-                        Err("file outside root directory".into()),
-                        Err("file outside root directory".into()),
-                        Err("file outside root directory".into())
+                        Err(format!(
+                            "file {} outside root directory",
+                            directory.join("foo/bar.md").display()
+                        )),
+                        Err(format!(
+                            "file {} outside root directory",
+                            directory.join("foo/baz/qux.md").display()
+                        )),
+                        Err(format!(
+                            "file {} outside root directory",
+                            directory.join("foo/baz/quux.md").display()
+                        ))
                     ]
                 )]
             );
