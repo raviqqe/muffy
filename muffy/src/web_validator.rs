@@ -693,14 +693,6 @@ impl WebValidator {
         link: String,
         base: Arc<Url>,
     ) -> Result<ItemOutput, ItemError> {
-        // We strip C0 controls and spaces around links as URL parsers do.
-        let link = link.trim_matches(|character| character <= ' ');
-        let link = if link.starts_with("//") {
-            format!("https:{link}")
-        } else {
-            link.to_owned()
-        };
-
         if Url::parse(&link) == Err(ParseError::RelativeUrlWithoutBase) {
             self.validate_file_link(
                 context.clone(),
@@ -5925,24 +5917,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_with_surrounding_spaces() {
-            let mut documents = validate_files(&[
-                ("/foo/README.md", r#"<a href=" /bar.md ">bar</a>"#),
-                ("/foo/bar.md", ""),
-            ])
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [
-                    (ROOT.into(), vec![Ok(())]),
-                    ("file:///foo/bar.md".into(), vec![]),
-                ]
-            );
-        }
-
-        #[tokio::test]
         async fn validate_link_with_query() {
             let mut documents = validate_files(&[
                 ("/foo/README.md", "[bar](bar.md?baz=qux)"),
@@ -6571,22 +6545,6 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [("https://bar.com/robots.txt".into(), vec![])]
-            );
-        }
-
-        #[tokio::test]
-        async fn validate_scheme_relative_link() {
-            let mut documents = validate_files_with_config(
-                StubHttpClient::new(build_site_responses().into()),
-                &[("/foo/README.md", "[bar](//bar.com)")],
-                Config::new(vec![ROOT.into()], Default::default(), Default::default()),
-            )
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Ok(())])]
             );
         }
 
