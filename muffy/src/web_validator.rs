@@ -5917,9 +5917,9 @@ mod tests {
         #[tokio::test]
         async fn validate_link_with_markdown_extensions() {
             let mut documents = validate_files(&[
-                ("/foo/README.md", "[a](a.markdown) [b](b.MD)"),
-                ("/foo/a.markdown", ""),
-                ("/foo/b.MD", ""),
+                ("/foo/README.md", "[bar](bar.markdown) [baz](baz.MD)"),
+                ("/foo/bar.markdown", ""),
+                ("/foo/baz.MD", ""),
             ])
             .await
             .unwrap();
@@ -5928,8 +5928,8 @@ mod tests {
                 collect_results(&mut documents).await,
                 [
                     (ROOT.into(), vec![Ok(()), Ok(())]),
-                    ("file:///foo/a.markdown".into(), vec![]),
-                    ("file:///foo/b.MD".into(), vec![]),
+                    ("file:///foo/bar.markdown".into(), vec![]),
+                    ("file:///foo/baz.MD".into(), vec![]),
                 ]
             );
         }
