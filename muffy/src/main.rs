@@ -676,6 +676,7 @@ mod tests {
         else {
             panic!()
         };
+
         let directory = tempdir().unwrap();
         let directory = directory.path();
 
