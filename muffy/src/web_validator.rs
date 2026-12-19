@@ -100,10 +100,11 @@ impl WebValidator {
         let (sender, receiver) = channel(JOB_CAPACITY);
         let context = Arc::new(Context::new(sender, config.clone()));
 
-        try_join_all(config.roots().map(|url| {
-            self.cloned()
-                .validate_root(context.clone(), url.to_string())
-        }))
+        try_join_all(
+            config
+                .roots()
+                .map(|url| self.cloned().validate_root(context.clone(), url.clone())),
+        )
         .await?;
 
         Ok(ReceiverStream::new(receiver)
@@ -111,13 +112,7 @@ impl WebValidator {
             .buffer_unordered(JOB_COMPLETION_BUFFER))
     }
 
-    async fn validate_root(
-        self,
-        context: Arc<Context>,
-        url: String,
-    ) -> Result<ItemOutput, ItemError> {
-        let url = Url::parse(&url)?;
-
+    async fn validate_root(self, context: Arc<Context>, url: Url) -> Result<ItemOutput, ItemError> {
         if url.scheme() == FILE_SCHEME {
             self.validate_file_link(context, url).await
         } else {
