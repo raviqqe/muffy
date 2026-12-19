@@ -8,7 +8,7 @@ pub use self::{
     toml::read_config,
 };
 use alloc::sync::Arc;
-use core::{cmp::Reverse, ops::Deref, time::Duration};
+use core::{cmp::Reverse, time::Duration};
 use http::{HeaderMap, StatusCode};
 use regex::Regex;
 use rlimit::{Resource, getrlimit};
@@ -36,7 +36,7 @@ pub fn default_concurrency() -> usize {
 /// A validation configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
-    roots: Vec<String>,
+    roots: Vec<Url>,
     ignored_links: Vec<Regex>,
     default: Arc<SiteConfig>,
     sites: HashMap<String, Vec<(String, Arc<SiteConfig>)>>,
@@ -48,7 +48,7 @@ pub struct Config {
 impl Config {
     /// Creates a configuration.
     pub fn new(
-        roots: Vec<String>,
+        roots: Vec<Url>,
         default: Arc<SiteConfig>,
         sites: HashMap<String, HashMap<String, Arc<SiteConfig>>>,
     ) -> Self {
@@ -71,8 +71,8 @@ impl Config {
     }
 
     /// Returns root URLs.
-    pub fn roots(&self) -> impl Iterator<Item = &str> {
-        self.roots.iter().map(Deref::deref)
+    pub fn roots(&self) -> impl Iterator<Item = &Url> {
+        self.roots.iter()
     }
 
     /// Returns ignored link patterns.

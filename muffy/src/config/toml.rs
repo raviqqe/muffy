@@ -44,6 +44,7 @@ mod tests {
     use pretty_assertions::assert_eq;
     use tempfile::tempdir;
     use tokio::fs::{create_dir_all, write};
+    use url::Url;
 
     #[tokio::test]
     async fn merge_configs() {
@@ -95,7 +96,7 @@ mod tests {
         assert_eq!(site[0].1.max_redirects(), 10);
         assert!(site[0].1.recursive());
         assert_eq!(
-            config.roots().collect::<Vec<_>>(),
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
             vec!["https://example.com/"]
         );
     }

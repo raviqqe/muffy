@@ -353,6 +353,11 @@ async fn initialize_config(directory: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, Box<dyn Error>> {
+    let roots = arguments
+        .url
+        .iter()
+        .map(|url| Url::parse(url))
+        .collect::<Result<Vec<_>, _>>()?;
     let site = SiteConfig::default()
         .set_cache(
             CacheConfig::default()
@@ -421,13 +426,9 @@ fn compile_check_site_config(arguments: &CheckSiteArguments) -> Result<Config, B
         );
 
     Ok(Config::new(
-        arguments.url.to_vec(),
+        roots.clone(),
         site.clone().into(),
-        arguments
-            .url
-            .iter()
-            .map(|url| Url::parse(url))
-            .collect::<Result<Vec<_>, _>>()?
+        roots
             .into_iter()
             .sorted_by_key(|url| url.host_str().map(ToOwned::to_owned))
             .chunk_by(|url| url.host_str().unwrap_or_default().to_string())
@@ -580,6 +581,23 @@ mod tests {
     }
 
     #[test]
+    fn fail_on_invalid_check_site_url() {
+        let Command::CheckSite(arguments) = Arguments::parse_from(["command", "check-site", "foo"])
+            .command
+            .unwrap()
+        else {
+            panic!()
+        };
+
+        assert_eq!(
+            compile_check_site_config(&arguments)
+                .unwrap_err()
+                .to_string(),
+            "relative URL without a base"
+        );
+    }
+
+    #[test]
     fn parse_cache_path_arguments() {
         let Command::Cache(arguments) = Arguments::parse_from(["command", "cache", "path"])
             .command
@@ -672,7 +690,7 @@ mod tests {
 
             assert!(config.persistent_cache());
             assert_eq!(
-                config.roots().collect::<Vec<_>>(),
+                config.roots().map(Url::as_str).collect::<Vec<_>>(),
                 vec!["https://example.com/"]
             );
             assert!(config.sites().get("example.com").unwrap()[0].1.recursive());

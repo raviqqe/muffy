@@ -89,7 +89,7 @@ impl WebValidator {
 
         try_join_all(config.roots().map(|url| {
             self.cloned()
-                .validate_link(context.clone(), url.into(), None)
+                .validate_link(context.clone(), url.to_string(), None)
         }))
         .await?;
 
@@ -966,7 +966,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec![url.to_string()],
+            vec![url.clone()],
             Default::default(),
             [(
                 url.host_str().unwrap_or_default().into(),
@@ -1920,7 +1920,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec!["https://foo.com".into()],
+            vec![Url::parse("https://foo.com").unwrap()],
             SiteConfig::default()
                 .set_cache(CacheConfig::default().set_max_age(Duration::from_hours(1)))
                 .set_max_redirects(1)
@@ -2008,7 +2008,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec![url.as_str().into()],
+            vec![url.clone()],
             Default::default(),
             [(
                 url.host_str().unwrap_or_default().into(),
@@ -2307,7 +2307,7 @@ mod tests {
             DocumentParser::new(MokaCache::new(0)),
         )
         .validate(&Config::new(
-            vec![url.as_str().into()],
+            vec![url.clone()],
             SiteConfig::default().into(),
             [(
                 url.host_str().unwrap_or_default().into(),
@@ -2377,7 +2377,7 @@ mod tests {
         )
         .validate(
             &Config::new(
-                vec![url.as_str().into()],
+                vec![url.clone()],
                 Default::default(),
                 [(
                     url.host_str().unwrap_or_default().into(),
@@ -2437,7 +2437,7 @@ mod tests {
         )
         .validate(
             &Config::new(
-                vec![url.as_str().into()],
+                vec![url.clone()],
                 Default::default(),
                 [(
                     url.host_str().unwrap_or_default().into(),
@@ -4778,7 +4778,7 @@ mod tests {
             )
             .validate(
                 &Config::new(
-                    vec![url.to_string()],
+                    vec![url.clone()],
                     Default::default(),
                     [(
                         url.host_str().unwrap_or_default().into(),
