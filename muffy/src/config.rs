@@ -14,7 +14,7 @@ use regex::Regex;
 use rlimit::{Resource, getrlimit};
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use tokio::fs::canonicalize;
 use url::{ParseError, Url};
@@ -79,6 +79,7 @@ pub struct Config {
     concurrency: ConcurrencyConfig,
     persistent_cache: bool,
     rate_limit: RateLimitConfig,
+    root_directory: Option<PathBuf>,
 }
 
 impl Config {
@@ -103,6 +104,7 @@ impl Config {
             concurrency: Default::default(),
             persistent_cache: false,
             rate_limit: Default::default(),
+            root_directory: None,
         }
     }
 
@@ -141,6 +143,11 @@ impl Config {
         &self.rate_limit
     }
 
+    /// Returns a root directory of local files.
+    pub fn root_directory(&self) -> Option<&Path> {
+        self.root_directory.as_deref()
+    }
+
     /// Sets concurrency.
     pub fn set_concurrency(mut self, concurrency: ConcurrencyConfig) -> Self {
         self.concurrency = concurrency;
@@ -162,6 +169,12 @@ impl Config {
     /// Sets a rate limit.
     pub fn set_rate_limit(mut self, rate_limit: RateLimitConfig) -> Self {
         self.rate_limit = rate_limit;
+        self
+    }
+
+    /// Sets a root directory of local files as a canonical path.
+    pub fn set_root_directory(mut self, directory: Option<PathBuf>) -> Self {
+        self.root_directory = directory;
         self
     }
 

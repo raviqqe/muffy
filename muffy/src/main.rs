@@ -27,7 +27,7 @@ use tabled::{
     settings::{Color, Style, themes::Colorization},
 };
 use tokio::{
-    fs::{create_dir_all, remove_dir_all, try_exists, write},
+    fs::{canonicalize, create_dir_all, remove_dir_all, try_exists, write},
     io::{AsyncWriteExt, stdout},
 };
 
@@ -210,12 +210,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 }
             };
 
-            run_config(
-                &muffy::compile_config(muffy::read_config(&config_file).await?)?,
-                format,
-                verbose,
-            )
-            .await
+            run_config(&compile_check_config(&config_file).await?, format, verbose).await
         }
         Command::CheckSite(sub_arguments) => {
             run_config(
@@ -357,6 +352,11 @@ async fn initialize_config(directory: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+async fn compile_check_config(file: &Path) -> Result<Config, Box<dyn Error>> {
+    Ok(muffy::compile_config(muffy::read_config(file).await?)?
+        .set_root_directory(canonicalize(file).await?.parent().map(ToOwned::to_owned)))
+}
+
 async fn compile_check_site_config(
     arguments: &CheckSiteArguments,
     directory: &Path,
@@ -460,13 +460,21 @@ async fn compile_check_site_config(
             arguments.rate_limit_count,
             *arguments.rate_limit_window,
         ))),
-    ))
+    )
+    // We keep a directory we cannot resolve as validation of websites does not
+    // need it.
+    .set_root_directory(Some(
+        canonicalize(directory)
+            .await
+            .unwrap_or_else(|_| directory.into()),
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::time::Duration;
+    use tempfile::tempdir;
     use url::Url;
 
     #[test]
@@ -636,6 +644,7 @@ mod tests {
                 .site(&Url::parse("file:///bar/foo.md").unwrap())
                 .recursive()
         );
+        assert_eq!(config.root_directory(), Some(Path::new("/bar")));
     }
 
     #[tokio::test]
@@ -655,6 +664,27 @@ mod tests {
                 .roots()
                 .collect::<Vec<_>>(),
             vec!["https://foo.com/", "file:///bar/foo.md"]
+        );
+    }
+
+    #[tokio::test]
+    async fn compile_check_site_config_with_root_directory() {
+        let Command::CheckSite(arguments) =
+            Arguments::parse_from(["command", "check-site", "foo.md"])
+                .command
+                .unwrap()
+        else {
+            panic!()
+        };
+        let directory = tempdir().unwrap();
+        let directory = directory.path();
+
+        assert_eq!(
+            compile_check_site_config(&arguments, directory)
+                .await
+                .unwrap()
+                .root_directory(),
+            Some(canonicalize(directory).await.unwrap().as_path())
         );
     }
 
@@ -693,6 +723,7 @@ mod tests {
 
     mod check {
         use super::*;
+        use indoc::indoc;
 
         #[test]
         fn parse_none() {
@@ -717,11 +748,51 @@ mod tests {
 
             assert_eq!(arguments.config, Some("config.toml".into()));
         }
+
+        #[tokio::test]
+        async fn set_root_directory() {
+            let directory = tempdir().unwrap();
+            let directory = directory.path();
+            let file = directory.join(CONFIG_FILE);
+
+            write(&file, "[sites]").await.unwrap();
+
+            assert_eq!(
+                compile_check_config(&file).await.unwrap().root_directory(),
+                Some(canonicalize(directory).await.unwrap().as_path())
+            );
+        }
+
+        #[tokio::test]
+        async fn set_root_directory_with_extended_config_file() {
+            let directory = tempdir().unwrap();
+            let directory = directory.path();
+            let file = directory.join("foo").join(CONFIG_FILE);
+
+            create_dir_all(directory.join("foo")).await.unwrap();
+            create_dir_all(directory.join("bar")).await.unwrap();
+            write(
+                &file,
+                indoc! {r#"
+                    extend = "../bar/muffy.toml"
+                    [sites]
+                "#},
+            )
+            .await
+            .unwrap();
+            write(directory.join("bar").join(CONFIG_FILE), "[sites]")
+                .await
+                .unwrap();
+
+            assert_eq!(
+                compile_check_config(&file).await.unwrap().root_directory(),
+                Some(canonicalize(directory.join("foo")).await.unwrap().as_path())
+            );
+        }
     }
 
     mod init {
         use super::*;
-        use tempfile::tempdir;
         use tokio::fs::read_to_string;
 
         async fn initialize(directory: &Path) -> Config {

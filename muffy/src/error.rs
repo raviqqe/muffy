@@ -138,8 +138,8 @@ pub enum ItemError {
     ElementNotFound(String),
     /// A file not found.
     FileNotFound(PathBuf),
-    /// A file outside a repository.
-    FileOutsideRepository,
+    /// A file outside a root directory.
+    FileOutsideRootDirectory,
     /// An HTTP client error.
     HttpClient(HttpClientError),
     /// An error status code in an HTTP response.
@@ -164,8 +164,6 @@ pub enum ItemError {
     Io(io::Error),
     /// A markup error.
     Markup(MarkupError),
-    /// A repository not found.
-    RepositoryNotFound,
     /// A sitemap parse error.
     Sitemap(SitemapError),
     /// A URL parse error.
@@ -198,7 +196,7 @@ impl Display for ItemError {
             Self::FileNotFound(path) => {
                 write!(formatter, "file {} not found", path.display())
             }
-            Self::FileOutsideRepository => write!(formatter, "file outside repository"),
+            Self::FileOutsideRootDirectory => write!(formatter, "file outside root directory"),
             Self::HttpClient(error) => write!(formatter, "{error}"),
             Self::HttpStatus(status) => write!(formatter, "invalid status {status}"),
             Self::InvalidNamespace { actual, expected } => {
@@ -217,7 +215,6 @@ impl Display for ItemError {
             Self::InvalidScheme(scheme) => write!(formatter, "invalid scheme \"{scheme}\""),
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Markup(error) => write!(formatter, "{error}"),
-            Self::RepositoryNotFound => write!(formatter, "repository not found"),
             Self::Sitemap(error) => write!(formatter, "{error}"),
             Self::UrlParse(error) => write!(formatter, "{error}"),
             Self::Utf8(error) => write!(formatter, "{error}"),
@@ -313,10 +310,10 @@ mod tests {
     }
 
     #[test]
-    fn display_item_file_outside_repository_error() {
+    fn display_item_file_outside_root_directory_error() {
         assert_eq!(
-            format!("{}", ItemError::FileOutsideRepository),
-            "file outside repository"
+            format!("{}", ItemError::FileOutsideRootDirectory),
+            "file outside root directory"
         );
     }
 
@@ -347,14 +344,6 @@ mod tests {
                 }
             ),
             "namespace expected http://www.w3.org/2000/svg but got none"
-        );
-    }
-
-    #[test]
-    fn display_item_repository_not_found_error() {
-        assert_eq!(
-            format!("{}", ItemError::RepositoryNotFound),
-            "repository not found"
         );
     }
 

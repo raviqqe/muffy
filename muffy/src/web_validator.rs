@@ -45,7 +45,6 @@ const JOB_COMPLETION_BUFFER: usize = 1 << 8;
 
 const DATA_SCHEME: &str = "data";
 const DOCUMENT_SCHEMES: &[&str] = &[FILE_SCHEME, "http", "https"];
-const REPOSITORY_DIRECTORY: &str = ".git";
 const SVG_MEDIA_TYPE: &str = "image/svg+xml";
 const PSEUDO_DOCUMENT_ELEMENT: &str = "#document";
 const FRAGMENT_ATTRIBUTES: &[&str] = &["id", "name", "xml:id"];
@@ -120,7 +119,7 @@ impl WebValidator {
         let url = Url::parse(&url)?;
 
         if url.scheme() == FILE_SCHEME {
-            self.validate_file_link(context, url, None).await
+            self.validate_file_link(context, url).await
         } else {
             self.validate_link(context, url.into(), None).await
         }
@@ -361,7 +360,6 @@ impl WebValidator {
         self,
         context: Arc<Context>,
         url: Url,
-        repository: Option<Arc<Url>>,
     ) -> Result<ItemOutput, ItemError> {
         if context
             .config()
@@ -373,12 +371,10 @@ impl WebValidator {
 
         let path = Self::convert_file_url(&url)?;
 
-        if let Some(repository) = &repository
-            && !self
-                .is_in_repository(&path, &Self::convert_file_url(repository)?)
-                .await?
+        if let Some(directory) = context.config().root_directory()
+            && !self.is_in_root_directory(&path, directory).await?
         {
-            return Err(ItemError::FileOutsideRepository);
+            return Err(ItemError::FileOutsideRootDirectory);
         }
 
         let Some(file_type) = self.0.file_system.file_type(&path).await? else {
@@ -642,10 +638,9 @@ impl WebValidator {
     ) -> Result<Vec<ElementFuture>, Error> {
         let mut futures = vec![];
         let base = Arc::new(response.url().clone());
-        let repository = self.find_repository(response.url()).await?.map(Arc::new);
 
         for node in self.0.document_parser.parse(response).await?.children() {
-            self.validate_markdown_element(context, &base, &repository, node, &mut futures);
+            self.validate_markdown_element(context, &base, node, &mut futures);
         }
 
         Ok(futures)
@@ -655,7 +650,6 @@ impl WebValidator {
         &self,
         context: &Arc<Context>,
         base: &Arc<Url>,
-        repository: &Option<Arc<Url>>,
         node: &Node,
         futures: &mut Vec<ElementFuture>,
     ) {
@@ -680,7 +674,6 @@ impl WebValidator {
                             context.clone(),
                             link,
                             base.clone(),
-                            repository.clone(),
                         ))
                     })
                     .collect(),
@@ -688,7 +681,7 @@ impl WebValidator {
         }
 
         for node in element.children() {
-            self.validate_markdown_element(context, base, repository, node, futures);
+            self.validate_markdown_element(context, base, node, futures);
         }
     }
 
@@ -698,7 +691,6 @@ impl WebValidator {
         context: Arc<Context>,
         link: String,
         base: Arc<Url>,
-        repository: Option<Arc<Url>>,
     ) -> Result<ItemOutput, ItemError> {
         // We strip C0 controls and spaces around links as URL parsers do.
         let link = link.trim_matches(|character| character <= ' ');
@@ -710,16 +702,16 @@ impl WebValidator {
 
         if Url::parse(&link) == Err(ParseError::RelativeUrlWithoutBase) {
             self.validate_file_link(
-                context,
-                if link.starts_with('/') {
-                    repository
-                        .as_ref()
-                        .ok_or(ItemError::RepositoryNotFound)?
+                context.clone(),
+                if link.starts_with('/')
+                    && let Some(directory) = context.config().root_directory()
+                {
+                    Url::from_directory_path(directory)
+                        .map_err(|()| ItemError::FileNotFound(directory.into()))?
                         .join(&format!(".{link}"))?
                 } else {
                     base.join(&link)?
                 },
-                repository,
             )
             .await
         } else {
@@ -1007,39 +999,16 @@ impl WebValidator {
             || markdown::anchors(&document).any(|anchor| anchor == fragment))
     }
 
-    async fn find_repository(&self, url: &Url) -> Result<Option<Url>, ItemError> {
-        for directory in Self::convert_file_url(url)?.ancestors().skip(1) {
-            if self
-                .0
-                .file_system
-                .file_type(&directory.join(REPOSITORY_DIRECTORY))
-                .await?
-                .is_some()
-            {
-                return Ok(Url::from_directory_path(directory).ok());
-            }
-        }
-
-        Ok(None)
-    }
-
-    async fn is_in_repository(&self, path: &Path, repository: &Path) -> Result<bool, ItemError> {
-        if !path.starts_with(repository) {
+    async fn is_in_root_directory(&self, path: &Path, directory: &Path) -> Result<bool, ItemError> {
+        if !path.starts_with(directory) {
             return Ok(false);
         }
 
-        let repository = self
-            .0
-            .file_system
-            .canonicalize(repository)
-            .await?
-            .ok_or(ItemError::RepositoryNotFound)?;
-
         // We resolve the closest existing ancestor so that files in existing
-        // directories outside repositories are not revealed.
+        // directories outside the root directory are not revealed.
         for path in path.ancestors() {
             if let Some(path) = self.0.file_system.canonicalize(path).await? {
-                return Ok(path.starts_with(&repository));
+                return Ok(path.starts_with(directory));
             }
         }
 
@@ -5484,7 +5453,8 @@ mod tests {
             validate_files_with_config(
                 StubHttpClient::new(Default::default()),
                 files,
-                Config::new(vec![ROOT.into()], Default::default(), Default::default()),
+                Config::new(vec![ROOT.into()], Default::default(), Default::default())
+                    .set_root_directory(Some("/foo".into())),
             )
             .await
         }
@@ -5513,6 +5483,7 @@ mod tests {
 
         async fn validate_root_in_file_system(
             path: &Path,
+            directory: &Path,
         ) -> Result<impl Stream<Item = Result<DocumentOutput, Error>> + use<>, Error> {
             WebValidator::new(
                 HttpClient::new(
@@ -5523,11 +5494,14 @@ mod tests {
                 OsFileSystem::new(),
                 DocumentParser::new(MokaCache::new(0)),
             )
-            .validate(&Config::new(
-                vec![Url::from_file_path(path).unwrap().into()],
-                Default::default(),
-                Default::default(),
-            ))
+            .validate(
+                &Config::new(
+                    vec![Url::from_file_path(path).unwrap().into()],
+                    Default::default(),
+                    Default::default(),
+                )
+                .set_root_directory(Some(directory.into())),
+            )
             .await
         }
 
@@ -5706,9 +5680,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_in_repository() {
+        async fn validate_link_relative_to_root_directory() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
                 ("/foo/README.md", "[baz](bar/baz.md)"),
                 ("/foo/bar/baz.md", "[qux](/qux.md)"),
                 ("/foo/qux.md", ""),
@@ -5727,39 +5700,38 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_in_nested_repository() {
-            let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
-                ("/foo/README.md", "[baz](bar/baz.md)"),
-                ("/foo/bar/.git", ""),
-                ("/foo/bar/baz.md", "[qux](/qux.md)"),
-                ("/foo/bar/qux.md", ""),
-            ])
+        async fn validate_link_to_root_directory() {
+            let mut documents = validate_files(&[("/foo/README.md", "[foo](/) [foo](.)")])
+                .await
+                .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Ok(()), Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_links_without_root_directory() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    ("/foo/README.md", "[bar](/bar.md) [baz](../baz.md)"),
+                    ("/bar.md", ""),
+                    ("/baz.md", ""),
+                ],
+                Config::new(vec![ROOT.into()], Default::default(), Default::default()),
+            )
             .await
             .unwrap();
 
             assert_eq!(
                 collect_results(&mut documents).await,
                 [
-                    (ROOT.into(), vec![Ok(())]),
-                    ("file:///foo/bar/baz.md".into(), vec![Ok(())]),
-                    ("file:///foo/bar/qux.md".into(), vec![]),
+                    ("file:///bar.md".into(), vec![]),
+                    ("file:///baz.md".into(), vec![]),
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
                 ]
-            );
-        }
-
-        #[tokio::test]
-        async fn validate_link_to_repository_directory() {
-            let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
-                ("/foo/README.md", "[foo](/) [foo](.)"),
-            ])
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Ok(()), Ok(())])]
             );
         }
 
@@ -5809,9 +5781,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_symbolic_link_in_repository() {
+        async fn validate_symbolic_link_in_root_directory() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", "".into()),
                 ("/foo/README.md", "[bar](bar.md)".into()),
                 (
                     "/foo/bar.md",
@@ -5837,7 +5808,6 @@ mod tests {
         #[tokio::test]
         async fn validate_symbolic_link_to_file_in_parent_directory() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", "".into()),
                 (
                     "/foo/README.md",
                     "[baz](bar/baz.md) [foo](bar/index.md)".into(),
@@ -5863,7 +5833,6 @@ mod tests {
         #[tokio::test]
         async fn validate_symbolic_links_to_ancestor_directory() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", "".into()),
                 (
                     "/foo/README.md",
                     "[foo](bar/README.md) [foo](baz/README.md)".into(),
@@ -5957,7 +5926,6 @@ mod tests {
         #[tokio::test]
         async fn validate_link_with_surrounding_spaces() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
                 ("/foo/README.md", r#"<a href=" /bar.md ">bar</a>"#),
                 ("/foo/bar.md", ""),
             ])
@@ -6446,10 +6414,8 @@ mod tests {
         #[tokio::test]
         async fn validate_files_in_file_system() {
             let directory = tempdir().unwrap();
-            let directory = directory.path();
-            let canonical_directory = canonicalize(directory).await.unwrap();
+            let directory = canonicalize(directory.path()).await.unwrap();
 
-            create_dir_all(directory.join(".git")).await.unwrap();
             create_dir_all(directory.join("bar")).await.unwrap();
             write(directory.join("README.md"), "[baz](bar/baz.md)")
                 .await
@@ -6461,28 +6427,29 @@ mod tests {
             .await
             .unwrap();
 
-            let mut documents = validate_root_in_file_system(&directory.join("README.md"))
-                .await
-                .unwrap();
+            let mut documents =
+                validate_root_in_file_system(&directory.join("README.md"), &directory)
+                    .await
+                    .unwrap();
 
             assert_eq!(
                 collect_results(&mut documents).await,
                 [
                     (
-                        Url::from_file_path(canonical_directory.join("README.md"))
+                        Url::from_file_path(directory.join("README.md"))
                             .unwrap()
                             .into(),
                         vec![Ok(())]
                     ),
                     (
-                        Url::from_file_path(canonical_directory.join("bar/baz.md"))
+                        Url::from_file_path(directory.join("bar/baz.md"))
                             .unwrap()
                             .into(),
                         vec![
                             Ok(()),
                             Err(format!(
                                 "file {} not found",
-                                canonical_directory.join("bar/qux.md").display()
+                                directory.join("bar/qux.md").display()
                             ))
                         ]
                     ),
@@ -6496,15 +6463,15 @@ mod tests {
             let directory = tempdir().unwrap();
             let directory = canonicalize(directory.path()).await.unwrap();
 
-            create_dir_all(directory.join(".git")).await.unwrap();
             write(directory.join("README.md"), "[foo](bar/README.md)")
                 .await
                 .unwrap();
             symlink(".", directory.join("bar")).await.unwrap();
 
-            let mut documents = validate_root_in_file_system(&directory.join("README.md"))
-                .await
-                .unwrap();
+            let mut documents =
+                validate_root_in_file_system(&directory.join("README.md"), &directory)
+                    .await
+                    .unwrap();
 
             assert_eq!(
                 collect_results(&mut documents).await,
@@ -6730,6 +6697,24 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_root_outside_root_directory() {
+            assert!(matches!(
+                validate_files_with_config(
+                    StubHttpClient::new(Default::default()),
+                    &[("/bar.md", "")],
+                    Config::new(
+                        vec!["file:///bar.md".into()],
+                        Default::default(),
+                        Default::default(),
+                    )
+                    .set_root_directory(Some("/foo".into())),
+                )
+                .await,
+                Err(Error::Item(ItemError::FileOutsideRootDirectory))
+            ));
+        }
+
+        #[tokio::test]
         async fn validate_missing_link() {
             let mut documents = validate_files(&[("/foo/README.md", "[bar](bar.md)")])
                 .await
@@ -6754,13 +6739,10 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_missing_link_in_repository() {
-            let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
-                ("/foo/README.md", "[baz](bar/baz.md)"),
-            ])
-            .await
-            .unwrap();
+        async fn validate_missing_link_in_missing_directory() {
+            let mut documents = validate_files(&[("/foo/README.md", "[baz](bar/baz.md)")])
+                .await
+                .unwrap();
 
             assert_eq!(
                 collect_results(&mut documents).await,
@@ -6866,9 +6848,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_outside_repository() {
+        async fn validate_link_outside_root_directory() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
                 ("/foo/README.md", "[bar](../bar.md) [baz](/../baz.md)"),
                 ("/bar.md", ""),
                 ("/baz.md", ""),
@@ -6881,40 +6862,16 @@ mod tests {
                 [(
                     ROOT.into(),
                     vec![
-                        Err("file outside repository".into()),
-                        Err("file outside repository".into())
+                        Err("file outside root directory".into()),
+                        Err("file outside root directory".into())
                     ]
                 )]
             );
         }
 
         #[tokio::test]
-        async fn validate_link_outside_nested_repository() {
+        async fn validate_symbolic_link_outside_root_directory() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
-                ("/foo/README.md", "[baz](bar/baz.md)"),
-                ("/foo/bar/.git", ""),
-                ("/foo/bar/baz.md", "[foo](../README.md)"),
-            ])
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [
-                    (ROOT.into(), vec![Ok(())]),
-                    (
-                        "file:///foo/bar/baz.md".into(),
-                        vec![Err("file outside repository".into())]
-                    ),
-                ]
-            );
-        }
-
-        #[tokio::test]
-        async fn validate_symbolic_link_outside_repository() {
-            let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", "".into()),
                 ("/foo/README.md", "[bar](bar.md)".into()),
                 ("/foo/bar.md", StubEntry::SymbolicLink("/baz/qux.md".into())),
                 ("/baz/qux.md", "[quux](quux.md)".into()),
@@ -6924,14 +6881,13 @@ mod tests {
 
             assert_eq!(
                 collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Err("file outside repository".into())])]
+                [(ROOT.into(), vec![Err("file outside root directory".into())])]
             );
         }
 
         #[tokio::test]
-        async fn validate_link_in_symbolic_link_outside_repository() {
+        async fn validate_link_in_symbolic_link_outside_root_directory() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", "".into()),
                 (
                     "/foo/README.md",
                     "[qux](bar/qux.md) [quux](bar/quux.md)".into(),
@@ -6947,20 +6903,36 @@ mod tests {
                 [(
                     ROOT.into(),
                     vec![
-                        Err("file outside repository".into()),
-                        Err("file outside repository".into())
+                        Err("file outside root directory".into()),
+                        Err("file outside root directory".into())
                     ]
                 )]
             );
         }
 
+        #[tokio::test]
+        async fn validate_link_through_symbolic_link_into_root_directory() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[qux](../bar/qux.md)".into()),
+                ("/bar", StubEntry::SymbolicLink("/foo/baz".into())),
+                ("/foo/baz/qux.md", "".into()),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Err("file outside root directory".into())])]
+            );
+        }
+
         #[cfg(unix)]
         #[tokio::test]
-        async fn validate_symbolic_links_outside_repository_in_file_system() {
+        async fn validate_symbolic_links_outside_root_directory_in_file_system() {
             let directory = tempdir().unwrap();
             let directory = canonicalize(directory.path()).await.unwrap();
 
-            create_dir_all(directory.join("foo/.git")).await.unwrap();
+            create_dir_all(directory.join("foo")).await.unwrap();
             create_dir_all(directory.join("baz")).await.unwrap();
             write(
                 directory.join("foo/README.md"),
@@ -6977,9 +6949,12 @@ mod tests {
                 .await
                 .unwrap();
 
-            let mut documents = validate_root_in_file_system(&directory.join("foo/README.md"))
-                .await
-                .unwrap();
+            let mut documents = validate_root_in_file_system(
+                &directory.join("foo/README.md"),
+                &directory.join("foo"),
+            )
+            .await
+            .unwrap();
 
             assert_eq!(
                 collect_results(&mut documents).await,
@@ -6988,18 +6963,17 @@ mod tests {
                         .unwrap()
                         .into(),
                     vec![
-                        Err("file outside repository".into()),
-                        Err("file outside repository".into()),
-                        Err("file outside repository".into())
+                        Err("file outside root directory".into()),
+                        Err("file outside root directory".into()),
+                        Err("file outside root directory".into())
                     ]
                 )]
             );
         }
 
         #[tokio::test]
-        async fn validate_link_outside_repository_with_encoded_slashes() {
+        async fn validate_link_outside_root_directory_with_encoded_slashes() {
             let mut documents = validate_files(&[
-                ("/foo/.git/HEAD", ""),
                 ("/foo/README.md", "[bar](bar%2F..%2F..)"),
                 ("/foo/bar/baz.md", ""),
             ])
@@ -7012,19 +6986,6 @@ mod tests {
                     ROOT.into(),
                     vec![Err("file /foo/bar%2F..%2F.. not found".into())]
                 )]
-            );
-        }
-
-        #[tokio::test]
-        async fn validate_repository_link_without_repository() {
-            let mut documents =
-                validate_files(&[("/foo/README.md", "[bar](/bar.md)"), ("/foo/bar.md", "")])
-                    .await
-                    .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [(ROOT.into(), vec![Err("repository not found".into())])]
             );
         }
 
