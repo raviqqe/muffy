@@ -547,10 +547,7 @@ impl WebValidator {
         let document = self.0.document_parser.parse(response).await?;
         let base = document
             .base()
-            .filter(|href| {
-                site.scheme() != FILE_SCHEME
-                    || !Url::parse(href).is_ok_and(|url| url.scheme() == FILE_SCHEME)
-            })
+            .filter(|href| !Self::is_file_base(site, href))
             .map(|href| {
                 if site.scheme() == FILE_SCHEME {
                     Self::resolve_local_link(context, href, response.url())
@@ -602,9 +599,8 @@ impl WebValidator {
 
         match element.name() {
             "base" => {
-                if site.scheme() == FILE_SCHEME
-                    && let Some(value) = attributes.get("href")
-                    && Url::parse(value).is_ok_and(|url| url.scheme() == FILE_SCHEME)
+                if let Some(value) = attributes.get("href")
+                    && Self::is_file_base(site, value)
                 {
                     links.push((vec![("href", value)], vec![(value.to_string(), None)]));
                 }
@@ -1099,6 +1095,11 @@ impl WebValidator {
                 base.join(link)?
             },
         )
+    }
+
+    fn is_file_base(site: &Url, href: &str) -> bool {
+        site.scheme() == FILE_SCHEME
+            && Url::parse(href).is_ok_and(|url| url.scheme() == FILE_SCHEME)
     }
 
     // We normalize paths as a file can have many URLs. Also, percent-encoded
@@ -6239,7 +6240,14 @@ mod tests {
                         "/foo/index.html",
                         r#"<a href="bar"></a><a href="bar/#baz"></a>"#,
                     ),
-                    ("/foo/bar/README.md", "# Baz\n\n[qux](qux.md)"),
+                    (
+                        "/foo/bar/README.md",
+                        indoc! {"
+                            # Baz
+
+                            [qux](qux.md)
+                        "},
+                    ),
                 ],
             )
             .await

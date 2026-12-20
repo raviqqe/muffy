@@ -133,11 +133,13 @@ Muffy validates local documents, which are regular files with the following exte
 | SVG      | `.svg`             |
 | CSS      | `.css`             |
 
-Muffy validates local HTML, SVG, and CSS files in the same way as ones on websites. If a link or a local root refers to a directory that contains a `README.md` or `README.markdown` file, Muffy treats it as referring to the file instead, as GitHub shows the file on the page of the directory. If the directory contains both, `README.md` takes precedence. For the other local files, such as directories without those files, Muffy checks only that they exist.
+Muffy validates local HTML, SVG, and CSS files in the same way as ones on websites.
+
+If a link or a local root refers to a directory that contains a `README.md` or `README.markdown` file, Muffy treats it as referring to the file instead, as GitHub shows the file on the page of the directory. If the directory contains both, `README.md` takes precedence. For the other local files, such as directories without those files, Muffy checks only that they exist.
 
 Muffy resolves links in local documents as follows:
 
-- Relative links are relative to the files that contain them. In HTML files, `<base>` elements change the bases of relative links as on websites, and their `href` attributes are resolved in the same way as links. However, a `<base>` element with a `file` URL is an error, and relative links in its file stay relative to the file.
+- Relative links are relative to the files that contain them. In HTML files, `<base>` elements change the bases of relative links as on websites, and their `href` attributes are resolved in the same way as links. However, a `<base>` element with a `file` URL is an error and does not change the bases of relative links.
 - Links starting with `/` are relative to the root directory, which is the directory of the configuration file that `muffy check` starts from, not of the files it extends, or the current directory for the `muffy check-site` subcommand.
 
 These rules resolve links in Markdown files in the same way as GitHub does in repositories. To resolve links starting with `/` as GitHub does, put the configuration file in the root directory of a repository, or run `muffy check-site` there.
@@ -148,7 +150,7 @@ Muffy also validates local documents that local documents link to, recursively. 
 
 Only relative links and links starting with `/` in local documents can refer to local files. Links with the `file` scheme are always errors in any document, including local documents.
 
-Muffy also validates HTML, SVG, and CSS files that a build process generates, such as ones in a `dist` directory, if local documents link to them. To skip links to those files, add a site whose `roots` field contains the directory and whose `ignore` option is enabled.
+If local documents link to HTML, SVG, or CSS files that a build process generates, such as ones in a `dist` directory, Muffy validates those files too. To skip links to those files, add a site whose `roots` field contains the directory and whose `ignore` option is enabled.
 
 ```toml
 [sites.build]
