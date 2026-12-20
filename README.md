@@ -11,7 +11,7 @@ The static website validator.
 ## Features
 
 - Recursive link checking of all documents and stylesheets in websites
-- Link checking of local Markdown, HTML, SVG, and CSS files, resolving links in Markdown files in the same way as GitHub does in repositories
+- Link checking of local files, resolving links in Markdown files in the same way as GitHub does in repositories
 - Markup validation of HTML, SVG, and MathML documents
 - Checks of multiple websites with a single configuration file
 - Persistent response caching with configurable cache ages and [stale-while-revalidate](https://datatracker.ietf.org/doc/html/rfc5861#section-3) periods

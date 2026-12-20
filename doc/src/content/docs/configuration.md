@@ -124,7 +124,7 @@ roots = ["README.md"]
 recurse = true
 ```
 
-Muffy validates local Markdown, HTML, SVG, and CSS files as documents. They are regular files with the following extensions, which are case-insensitive. Muffy validates the HTML, SVG, and CSS files in the same way as ones on websites. For the other local files, such as directories, Muffy checks only that they exist.
+Muffy validates local documents, which are regular files with the following extensions. The extensions are case-insensitive.
 
 | Type     | Extensions         |
 | -------- | ------------------ |
@@ -133,6 +133,8 @@ Muffy validates local Markdown, HTML, SVG, and CSS files as documents. They are 
 | SVG      | `.svg`             |
 | CSS      | `.css`             |
 
+Muffy validates local HTML, SVG, and CSS files in the same way as ones on websites. For the other local files, such as directories, Muffy checks only that they exist.
+
 Muffy resolves links in local documents as follows:
 
 - Relative links are relative to the files that contain them. In HTML files, `<base>` elements change the bases of relative links as on websites, and their `href` attributes are resolved in the same way as links.
@@ -140,9 +142,17 @@ Muffy resolves links in local documents as follows:
 
 These rules resolve links in Markdown files in the same way as GitHub does in repositories. To resolve links starting with `/` as GitHub does, put the configuration file in the root directory of a repository, or run `muffy check-site` there.
 
-Fragments of links to Markdown files must match anchors of headings, or `id` or `name` attributes of HTML elements in them. As on websites, fragments of links to HTML and SVG files must match `id` or `name` attributes of elements in them, and Muffy does not check ones of links to CSS files.
+Fragments of links to Markdown files must match anchors of headings, or `id` or `name` attributes of HTML elements in them. As on websites, fragments of links to HTML and SVG files must match `id`, `name`, or `xml:id` attributes of elements in them, and Muffy does not check fragments of links to CSS files.
 
-Muffy also validates local documents that those documents link to recursively. It validates each file once at its real path, with symbolic links resolved. As on websites, a link that expects a certain type of document, such as a link to a stylesheet, is an error if its target is a local document of another type. Links to files outside the root directory are errors, including ones through symbolic links. So are local roots outside it.
+Muffy also validates local documents that local documents link to, recursively. It validates each file once at its real path, with symbolic links resolved, and determines its type from the extension of that path. As on websites, a link that expects a certain type of document, such as a link to a stylesheet, is an error if its target is a local document of another type. Links to files outside the root directory are errors, including ones through symbolic links. So are local roots outside it.
+
+Links to HTML, SVG, or CSS files that a build process generates, such as ones in a `dist` directory, also make Muffy validate those files. To skip such links, add a site whose `roots` field contains the directory and whose `ignore` option is enabled.
+
+```toml
+[sites.build]
+roots = ["dist/"]
+ignore = true
+```
 
 Only relative links and links starting with `/` in local documents can refer to local files. Links with the `file` scheme are always errors in any document, including local documents.
 
