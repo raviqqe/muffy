@@ -6880,11 +6880,54 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_remote_file_with_uppercase_media_type_and_charset() {
+            let mut documents = validate(
+                StubHttpClient::new(
+                    [
+                        build_stub_response(
+                            "https://bar.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_stub_response(
+                            "https://bar.com",
+                            StatusCode::OK,
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("Text/Markdown; charset=UTF-8"),
+                            )]),
+                            b"[baz](baz.md)".to_vec(),
+                        ),
+                        build_stub_response(
+                            "https://bar.com/baz.md",
+                            StatusCode::NOT_FOUND,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                "https://bar.com",
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        "https://bar.com/".into(),
+                        vec![Err("invalid status 404 Not Found".into())]
+                    ),
+                    ("https://bar.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_links_in_remote_file() {
-            let markdown_headers = HeaderMap::from_iter([(
-                HeaderName::from_static("content-type"),
-                HeaderValue::from_static("text/markdown"),
-            )]);
             let url = Url::parse("https://bar.com/foo/bar.md").unwrap();
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(
@@ -6898,19 +6941,28 @@ mod tests {
                         build_stub_response(
                             url.as_str(),
                             StatusCode::OK,
-                            markdown_headers.clone(),
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/markdown"),
+                            )]),
                             b"[baz](baz.md) [qux](/qux.md)".to_vec(),
                         ),
                         build_stub_response(
                             "https://bar.com/foo/baz.md",
                             StatusCode::OK,
-                            markdown_headers.clone(),
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/markdown"),
+                            )]),
                             Default::default(),
                         ),
                         build_stub_response(
                             "https://bar.com/qux.md",
                             StatusCode::OK,
-                            markdown_headers,
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/markdown"),
+                            )]),
                             Default::default(),
                         ),
                     ]
@@ -6937,6 +6989,66 @@ mod tests {
                     (url.into(), vec![Ok(()), Ok(())]),
                     ("https://bar.com/foo/baz.md".into(), vec![]),
                     ("https://bar.com/qux.md".into(), vec![]),
+                    ("https://bar.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_scheme_relative_link_in_remote_file() {
+            let url = Url::parse("https://bar.com").unwrap();
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(
+                    [
+                        build_stub_response(
+                            "https://bar.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_stub_response(
+                            url.as_str(),
+                            StatusCode::OK,
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/markdown"),
+                            )]),
+                            b"[qux](//baz.com/qux.md)".to_vec(),
+                        ),
+                        build_stub_response(
+                            "https://baz.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_stub_response(
+                            "https://baz.com/qux.md",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                    ]
+                    .into(),
+                ),
+                &[("/foo/baz.com/qux.md", "")],
+                Config::new(
+                    vec![url.clone()],
+                    Default::default(),
+                    [(
+                        url.host_str().unwrap_or_default().into(),
+                        [("".into(), SiteConfig::default().set_recursive(true).into())].into(),
+                    )]
+                    .into(),
+                )
+                .set_root_directory(Some("/foo".into())),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (url.into(), vec![Ok(())]),
                     ("https://bar.com/robots.txt".into(), vec![]),
                 ]
             );
@@ -6982,10 +7094,6 @@ mod tests {
 
         #[tokio::test]
         async fn validate_remote_file_not_belonging_to_roots() {
-            let markdown_headers = HeaderMap::from_iter([(
-                HeaderName::from_static("content-type"),
-                HeaderValue::from_static("text/markdown"),
-            )]);
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -6998,7 +7106,10 @@ mod tests {
                         build_stub_response(
                             "https://bar.com",
                             StatusCode::OK,
-                            markdown_headers.clone(),
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/markdown"),
+                            )]),
                             b"[baz](https://baz.com)".to_vec(),
                         ),
                         build_stub_response(
@@ -7010,7 +7121,10 @@ mod tests {
                         build_stub_response(
                             "https://baz.com",
                             StatusCode::OK,
-                            markdown_headers,
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/markdown"),
+                            )]),
                             b"[qux](qux.md)".to_vec(),
                         ),
                     ]
@@ -7026,6 +7140,56 @@ mod tests {
                 collect_results(&mut documents).await,
                 [
                     ("https://bar.com/".into(), vec![Ok(())]),
+                    ("https://bar.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_with_file_scheme_in_remote_file() {
+            let url = Url::parse("https://bar.com").unwrap();
+            let site = SiteConfig::default()
+                .set_scheme(SchemeConfig::new(["file".into(), "https".into()].into()));
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(
+                    [
+                        build_stub_response(
+                            "https://bar.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_stub_response(
+                            url.as_str(),
+                            StatusCode::OK,
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/markdown"),
+                            )]),
+                            b"[bar](file:///foo/bar.md)".to_vec(),
+                        ),
+                    ]
+                    .into(),
+                ),
+                &[("/foo/bar.md", "")],
+                Config::new(
+                    vec![url.clone()],
+                    site.clone().into(),
+                    [(
+                        url.host_str().unwrap_or_default().into(),
+                        [("".into(), site.set_recursive(true).into())].into(),
+                    )]
+                    .into(),
+                )
+                .set_root_directory(Some("/foo".into())),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (url.into(), vec![Err("invalid scheme \"file\"".into())]),
                     ("https://bar.com/robots.txt".into(), vec![]),
                 ]
             );
