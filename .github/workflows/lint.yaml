@@ -41,9 +41,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: lycheeverse/lychee-action@v2.9.0
         with:
-          args: --verbose --no-progress --accept 200,429 *.md
+          submodules: true
+      - uses: $/.github/actions/setup
+      - run: >
+          cargo run -- check-site
+          --accept-status 200
+          --accept-status 429
+          --ignore https://crates.io/crates/muffy
+          README.md
   lint:
     needs:
       - clippy

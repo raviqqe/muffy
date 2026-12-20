@@ -19,7 +19,6 @@ workflows:
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/lint.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'lycheeverse/lychee-action@v2.9.0'
         - 'streetsidesoftware/cspell-action@v10.0.0'
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/release.yaml':
@@ -138,11 +137,6 @@ dependencies:
         commit: 'sha1-9938643fc0d849caeb9950072e7d54294e160eb2'
         owner_id: 1503512
         repo_id: 202511568
-    'lycheeverse/lychee-action@v2.9.0':
-        ref: 'v2.9.0'
-        commit: 'sha1-e7477775783ea5526144ba13e8db5eec57747ce8'
-        owner_id: 74027027
-        repo_id: 320929718
     'peter-evans/dockerhub-description@v5.0.0':
         ref: 'v5.0.0'
         commit: 'sha1-1b9a80c056b620d92cedb9d9b5a223409c68ddfa'
