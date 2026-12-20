@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 pub const EXTENSIONS: &[&str] = &["markdown", "md"];
 pub const MEDIA_TYPE: &str = "text/markdown";
+pub const README_FILES: &[&str] = &["README.md", "README.markdown"];
 
 // GitHub escapes these tags, which would otherwise hide the rest of documents.
 const ESCAPED_TAGS: &[&str] = &[
