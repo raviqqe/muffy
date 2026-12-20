@@ -1016,7 +1016,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn parse_current_directory_path() {
+        async fn parse_relative_directory_path_with_current_directory() {
             assert_eq!(
                 parse_root("./", Path::new("/bar")).await.unwrap().as_str(),
                 "file:///bar/"

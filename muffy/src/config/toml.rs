@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_directory_root() {
+    async fn resolve_root_with_trailing_slash() {
         let directory = tempdir().unwrap();
         let directory = canonicalize(directory.path()).await.unwrap();
         let file = directory.join("muffy.toml");
