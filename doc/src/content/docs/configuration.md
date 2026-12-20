@@ -57,6 +57,8 @@ Muffy crawls pages under the root URLs of sites with the `recurse` option enable
 
 Muffy also validates SVG images embedded as `data` URLs (e.g. `data:image/svg+xml,...`) in crawled pages. Such images inherit the options of the sites of documents that contain them.
 
+Muffy also validates Markdown pages served with the `text/markdown` media type. Unlike for [local Markdown files](#local-files), links in them resolve against their URLs, and fragments of links to them are not checked.
+
 Muffy checks that fragments of link URLs (e.g. `#foo`) exist in target documents. The `ignored_fragments` option is a list of regular expressions that must match full fragments to skip such checks.
 
 | Name                | Description                                                      | Default             |
