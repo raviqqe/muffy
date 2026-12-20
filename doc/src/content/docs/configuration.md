@@ -137,7 +137,7 @@ Muffy validates local HTML, SVG, and CSS files in the same way as ones on websit
 
 Muffy resolves links in local documents as follows:
 
-- Relative links are relative to the files that contain them. In HTML files, `<base>` elements change the bases of relative links as on websites, and their `href` attributes are resolved in the same way as links.
+- Relative links are relative to the files that contain them. In HTML files, `<base>` elements change the bases of relative links as on websites, and their `href` attributes are resolved in the same way as links. However, a `<base>` element with a `file` URL is an error, and relative links in its file stay relative to the file.
 - Links starting with `/` are relative to the root directory, which is the directory of the configuration file that `muffy check` starts from, not of the files it extends, or the current directory for the `muffy check-site` subcommand.
 
 These rules resolve links in Markdown files in the same way as GitHub does in repositories. To resolve links starting with `/` as GitHub does, put the configuration file in the root directory of a repository, or run `muffy check-site` there.

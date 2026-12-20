@@ -533,6 +533,10 @@ impl WebValidator {
         let document = self.0.document_parser.parse(response).await?;
         let base = document
             .base()
+            .filter(|href| {
+                site.scheme() != FILE_SCHEME
+                    || !Url::parse(href).is_ok_and(|url| url.scheme() == FILE_SCHEME)
+            })
             .map(|href| {
                 if site.scheme() == FILE_SCHEME {
                     Self::resolve_local_link(context, href, response.url())
@@ -583,7 +587,14 @@ impl WebValidator {
         let mut links = vec![];
 
         match element.name() {
-            "base" => {}
+            "base" => {
+                if site.scheme() == FILE_SCHEME
+                    && let Some(value) = attributes.get("href")
+                    && Url::parse(value).is_ok_and(|url| url.scheme() == FILE_SCHEME)
+                {
+                    links.push((vec![("href", value)], vec![(value.to_string(), None)]));
+                }
+            }
             "link" => {
                 if !attributes
                     .get("rel")
@@ -6650,30 +6661,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_base_element_with_file_scheme() {
-            let mut documents = validate_files_with_root(
-                HTML_ROOT,
-                &[
-                    (
-                        "/foo/index.html",
-                        r#"<base href="file:///foo/bar/"><a href="baz.html"></a>"#,
-                    ),
-                    ("/foo/bar/baz.html", ""),
-                ],
-            )
-            .await
-            .unwrap();
-
-            assert_eq!(
-                collect_results(&mut documents).await,
-                [
-                    ("file:///foo/bar/baz.html".into(), vec![]),
-                    (HTML_ROOT.into(), vec![Ok(())]),
-                ]
-            );
-        }
-
-        #[tokio::test]
         async fn validate_reference_link() {
             let mut documents = validate_files(&[
                 (
@@ -8438,6 +8425,34 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [(CSS_ROOT.into(), vec![Err("invalid scheme \"file\"".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_base_element_with_file_scheme() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<base href="file:///foo/bar/"><a href="baz.html"></a>"#,
+                    ),
+                    ("/foo/baz.html", ""),
+                    ("/foo/bar/baz.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/baz.html".into(), vec![]),
+                    (
+                        HTML_ROOT.into(),
+                        vec![Err("invalid scheme \"file\"".into()), Ok(())]
+                    ),
+                ]
             );
         }
 
