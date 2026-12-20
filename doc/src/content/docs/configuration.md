@@ -133,7 +133,7 @@ Muffy validates local documents, which are regular files with the following exte
 | SVG      | `.svg`             |
 | CSS      | `.css`             |
 
-Muffy validates local HTML, SVG, and CSS files in the same way as ones on websites. For the other local files, such as directories, Muffy checks only that they exist.
+Muffy validates local HTML, SVG, and CSS files in the same way as ones on websites. If a link or a local root refers to a directory that contains a `README.md` or `README.markdown` file, Muffy treats it as referring to the file instead, as GitHub shows the file on the page of the directory. If the directory contains both, `README.md` takes precedence. For the other local files, such as directories without those files, Muffy checks only that they exist.
 
 Muffy resolves links in local documents as follows:
 
