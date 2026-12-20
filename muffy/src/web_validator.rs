@@ -6231,6 +6231,33 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_link_to_directory_with_readme_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<a href="bar"></a><a href="bar/#baz"></a>"#,
+                    ),
+                    ("/foo/bar/README.md", "# Baz\n\n[qux](qux.md)"),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        "file:///foo/bar/README.md".into(),
+                        vec![Err("file /foo/bar/qux.md not found".into())]
+                    ),
+                    (HTML_ROOT.into(), vec![Ok(()), Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_link_to_directory_with_readme_markdown() {
             let mut documents = validate_files(&[
                 ("/foo/README.md", "[bar](bar/)"),
@@ -8278,6 +8305,29 @@ mod tests {
                         Err("content type expected text/css but got text/html".into()),
                         Err("content type expected text/css but got text/markdown".into()),
                     ]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_stylesheet_link_to_directory_with_readme() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    ("/foo/index.html", r#"<link rel="stylesheet" href="bar/">"#),
+                    ("/foo/bar/README.md", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    HTML_ROOT.into(),
+                    vec![Err(
+                        "content type expected text/css but got text/markdown".into()
+                    )]
                 )]
             );
         }
