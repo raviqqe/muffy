@@ -923,11 +923,11 @@ impl WebValidator {
         response: &Response,
         document_type: Option<DocumentType>,
     ) -> Result<Option<DocumentType>, ItemError> {
-        let Some(media_type) = response.media_type()? else {
+        let Some(value) = response.media_type()? else {
             return Ok(document_type);
         };
 
-        Self::validate_media_type(media_type, document_type)
+        Self::validate_media_type(value, document_type)
     }
 
     fn validate_media_type(
