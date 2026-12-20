@@ -593,6 +593,8 @@ impl WebValidator {
 
         match element.name() {
             "base" => {
+                // We report a base URL with the file scheme once here instead
+                // of on every link as we ignore it when resolving links.
                 if let Some(value) = attributes.get("href")
                     && Self::is_file_base(site, value)
                 {
