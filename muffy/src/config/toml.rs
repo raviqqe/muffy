@@ -333,6 +333,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_ignored_root_with_trailing_slash() {
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let file = directory.join("muffy.toml");
+
+        create_dir_all(directory.join("foo")).await.unwrap();
+        write(
+            &file,
+            indoc! {r#"
+                [sites.foo]
+                roots = ["foo/"]
+                ignore = true
+            "#},
+        )
+        .await
+        .unwrap();
+
+        let config = compile_config(read_config(&file).await.unwrap()).unwrap();
+
+        assert!(config.ignored_links().any(|pattern| {
+            pattern.is_match(
+                Url::from_file_path(directory.join("foo/bar.md"))
+                    .unwrap()
+                    .as_str(),
+            )
+        }));
+        assert!(!config.ignored_links().any(|pattern| {
+            pattern.is_match(
+                Url::from_file_path(directory.join("foo.md"))
+                    .unwrap()
+                    .as_str(),
+            )
+        }));
+        assert!(!config.ignored_links().any(|pattern| {
+            pattern.is_match(
+                Url::from_file_path(directory.join("foo-bar/baz.md"))
+                    .unwrap()
+                    .as_str(),
+            )
+        }));
+    }
+
+    #[tokio::test]
     async fn detect_circular_extends() {
         let directory = tempdir().unwrap();
         let directory = directory.path();
