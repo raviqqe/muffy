@@ -47,6 +47,12 @@ pub(crate) const FILE_SCHEME: &str = "file";
 const DATA_SCHEME: &str = "data";
 const DOCUMENT_SCHEMES: &[&str] = &[FILE_SCHEME, "http", "https"];
 const SVG_MEDIA_TYPE: &str = "image/svg+xml";
+const FILE_MEDIA_TYPES: &[(&[&str], &str)] = &[
+    (&["css"], "text/css"),
+    (&["htm", "html"], "text/html"),
+    (markdown::EXTENSIONS, markdown::MEDIA_TYPE),
+    (&["svg"], SVG_MEDIA_TYPE),
+];
 const PSEUDO_DOCUMENT_ELEMENT: &str = "#document";
 const FRAGMENT_ATTRIBUTES: &[&str] = &["id", "name", "xml:id"];
 const HREF_ATTRIBUTES: &[&str] = &["href", "xlink:href"];
@@ -114,7 +120,7 @@ impl WebValidator {
 
     async fn validate_root(self, context: Arc<Context>, url: Url) -> Result<ItemOutput, ItemError> {
         if url.scheme() == FILE_SCHEME {
-            self.validate_file_link(context, url).await
+            self.validate_file_link(context, url, None).await
         } else {
             self.validate_link(context, url.into(), None).await
         }
@@ -239,7 +245,7 @@ impl WebValidator {
     ) -> Result<DocumentOutput, Error> {
         let futures = match document_type {
             DocumentType::Css => self.validate_css(&context, &response, &site),
-            DocumentType::Html => self.validate_html(&context, &response).await?,
+            DocumentType::Html => self.validate_html(&context, &response, &site).await?,
             DocumentType::Markdown => self.validate_markdown(&context, &response).await?,
             DocumentType::Robots => self.validate_robots(&context, &response)?,
             DocumentType::Sitemap => self.validate_sitemap(&context, &response),
@@ -265,6 +271,19 @@ impl WebValidator {
         site: Arc<Url>,
         document_type: Option<DocumentType>,
     ) -> Result<ItemOutput, ItemError> {
+        if site.scheme() == FILE_SCHEME
+            && base.scheme() == FILE_SCHEME
+            && Url::parse(&url) == Err(ParseError::RelativeUrlWithoutBase)
+        {
+            return self
+                .validate_file_link(
+                    context.clone(),
+                    Self::resolve_local_link(&context, &url, &base)?,
+                    document_type,
+                )
+                .await;
+        }
+
         let url = base.join(&url)?;
 
         if url.scheme() == DATA_SCHEME {
@@ -355,6 +374,7 @@ impl WebValidator {
         self,
         context: Arc<Context>,
         url: Url,
+        document_type: Option<DocumentType>,
     ) -> Result<ItemOutput, ItemError> {
         if context
             .config()
@@ -382,34 +402,49 @@ impl WebValidator {
             let mut url = url;
             url.set_path(Self::convert_file_path(&path)?.path());
 
-            return Box::into_pin(Box::new(self.validate_file_link(context, url))).await;
+            return Box::into_pin(Box::new(self.validate_file_link(
+                context,
+                url,
+                document_type,
+            )))
+            .await;
         }
 
-        if file_type != FileType::File
-            || !path.extension().is_some_and(|extension| {
-                markdown::EXTENSIONS
-                    .iter()
-                    .any(|other| extension.eq_ignore_ascii_case(other))
-            })
-        {
+        if file_type != FileType::File {
             return Ok(ItemOutput::new());
         }
 
-        // We identify documents by their canonical paths as symbolic links can
-        // give a file many paths. Links in documents also resolve against those
-        // paths.
+        // We identify documents and their types by their canonical paths as
+        // symbolic links can give a file many paths. Links in documents also
+        // resolve against those paths.
         let Some(canonical_path) = self.0.file_system.canonicalize(&path).await? else {
             return Err(ItemError::FileNotFound(path));
+        };
+        let Some(&(_, media_type)) = canonical_path.extension().and_then(|extension| {
+            FILE_MEDIA_TYPES.iter().find(|(extensions, _)| {
+                extensions
+                    .iter()
+                    .any(|other| extension.eq_ignore_ascii_case(other))
+            })
+        }) else {
+            return Ok(ItemOutput::new());
         };
         let response = Arc::new(Response::new(
             Self::convert_file_path(&canonical_path)?,
             StatusCode::OK,
-            HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static(markdown::MEDIA_TYPE))]),
+            HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static(media_type))]),
             self.0.file_system.read(&canonical_path).await?,
             Duration::default(),
         ));
+        let Some(document_type) = Self::validate_document_type(&response, document_type)? else {
+            return Ok(ItemOutput::new());
+        };
 
         if let Some(fragment) = url.fragment()
+            && matches!(
+                document_type,
+                DocumentType::Html | DocumentType::Markdown | DocumentType::Svg
+            )
             && !context
                 .config()
                 .site(response.url())
@@ -419,7 +454,10 @@ impl WebValidator {
         {
             let fragment = percent_decode_str(fragment).decode_utf8_lossy();
 
-            if !self.has_markdown_anchor(&response, &fragment).await? {
+            if !self
+                .has_fragment(&response, document_type, &fragment)
+                .await?
+            {
                 return Err(ItemError::ElementNotFound(fragment.into()));
             }
         }
@@ -432,7 +470,7 @@ impl WebValidator {
                 async move {
                     let site = Arc::new(response.url().clone());
 
-                    self.validate_document(context, response, site, DocumentType::Markdown)
+                    self.validate_document(context, response, site, document_type)
                         .await
                 }
             });
@@ -497,18 +535,26 @@ impl WebValidator {
         &self,
         context: &Arc<Context>,
         response: &Arc<Response>,
+        site: &Arc<Url>,
     ) -> Result<Vec<ElementFuture>, Error> {
         let mut futures = vec![];
         let document = self.0.document_parser.parse(response).await?;
         let base = document
             .base()
-            .map(|href| response.url().join(href))
+            .filter(|href| !Self::is_file_base(site, href))
+            .map(|href| {
+                if site.scheme() == FILE_SCHEME {
+                    Self::resolve_local_link(context, href, response.url())
+                } else {
+                    Ok(response.url().join(href)?)
+                }
+            })
             .transpose()?
             .unwrap_or_else(|| response.url().clone())
             .into();
 
         for node in document.children() {
-            self.validate_html_element(context, &base, node, &mut futures)?;
+            self.validate_html_element(context, &base, site, node, &mut futures)?;
         }
 
         Ok(futures)
@@ -518,16 +564,17 @@ impl WebValidator {
         &self,
         context: &Arc<Context>,
         base: &Arc<Url>,
+        site: &Arc<Url>,
         node: &Node,
         futures: &mut Vec<ElementFuture>,
     ) -> Result<(), Error> {
         if let Node::Element(element) = &node {
-            if let Some(future) = self.validate_html_element_content(context, base, element) {
+            if let Some(future) = self.validate_html_element_content(context, base, site, element) {
                 futures.push(future);
             }
 
             for node in element.children() {
-                self.validate_html_element(context, base, node, futures)?;
+                self.validate_html_element(context, base, site, node, futures)?;
             }
         }
 
@@ -538,13 +585,22 @@ impl WebValidator {
         &self,
         context: &Arc<Context>,
         base: &Arc<Url>,
+        site: &Arc<Url>,
         element: &document::Element,
     ) -> Option<ElementFuture> {
         let attributes = HashMap::<_, _>::from_iter(element.attributes());
         let mut links = vec![];
 
         match element.name() {
-            "base" => {}
+            "base" => {
+                // We report a base URL with the file scheme once here instead
+                // of on every link as we ignore it when resolving links.
+                if let Some(value) = attributes.get("href")
+                    && Self::is_file_base(site, value)
+                {
+                    links.push((vec![("href", value)], vec![(value.to_string(), None)]));
+                }
+            }
             "link" => {
                 if !attributes
                     .get("rel")
@@ -589,7 +645,7 @@ impl WebValidator {
         }
 
         let validation_result =
-            if let Some(config) = context.config().site(base).validation().html() {
+            if let Some(config) = context.config().site(site).validation().html() {
                 muffy_validation::validate_html_element(
                     element,
                     config.ignored_attributes(),
@@ -607,7 +663,7 @@ impl WebValidator {
                         context.clone(),
                         link.to_string(),
                         base.clone(),
-                        base.clone(),
+                        site.clone(),
                         *document_type,
                     ))
                 })
@@ -674,10 +730,12 @@ impl WebValidator {
                     .into_iter()
                     .flat_map(|(_, links)| links)
                     .map(|link| {
-                        spawn(self.cloned().validate_markdown_link(
+                        spawn(self.cloned().validate_element_link(
                             context.clone(),
                             link,
                             base.clone(),
+                            base.clone(),
+                            None,
                         ))
                     })
                     .collect(),
@@ -686,36 +744,6 @@ impl WebValidator {
 
         for node in element.children() {
             self.validate_markdown_element(context, base, node, futures);
-        }
-    }
-
-    // We resolve links in local files in the same way as GitHub does in
-    // repositories.
-    async fn validate_markdown_link(
-        self,
-        context: Arc<Context>,
-        link: String,
-        base: Arc<Url>,
-    ) -> Result<ItemOutput, ItemError> {
-        if base.scheme() == FILE_SCHEME
-            && Url::parse(&link) == Err(ParseError::RelativeUrlWithoutBase)
-        {
-            self.validate_file_link(
-                context.clone(),
-                if link.starts_with('/')
-                    && let Some(directory) = context.config().root_directory()
-                {
-                    Url::from_directory_path(directory)
-                        .map_err(|()| ItemError::FileNotFound(directory.into()))?
-                        .join(&format!(".{link}"))?
-                } else {
-                    base.join(&link)?
-                },
-            )
-            .await
-        } else {
-            self.validate_element_link(context, link, base.clone(), base, None)
-                .await
         }
     }
 
@@ -963,6 +991,19 @@ impl WebValidator {
         })
     }
 
+    async fn has_fragment(
+        &self,
+        response: &Arc<Response>,
+        document_type: DocumentType,
+        fragment: &str,
+    ) -> Result<bool, ItemError> {
+        if document_type == DocumentType::Markdown {
+            self.has_markdown_anchor(response, fragment).await
+        } else {
+            self.has_element(response, fragment).await
+        }
+    }
+
     async fn has_element(&self, response: &Arc<Response>, id: &str) -> Result<bool, ItemError> {
         Ok(self
             .0
@@ -1027,6 +1068,27 @@ impl WebValidator {
         }
 
         Ok(None)
+    }
+
+    // We resolve links starting with slashes against the root directory as
+    // GitHub does in repositories.
+    fn resolve_local_link(context: &Context, link: &str, base: &Url) -> Result<Url, ItemError> {
+        Ok(
+            if link.starts_with('/')
+                && let Some(directory) = context.config().root_directory()
+            {
+                Url::from_directory_path(directory)
+                    .map_err(|()| ItemError::FileNotFound(directory.into()))?
+                    .join(&format!(".{link}"))?
+            } else {
+                base.join(link)?
+            },
+        )
+    }
+
+    fn is_file_base(site: &Url, href: &str) -> bool {
+        site.scheme() == FILE_SCHEME
+            && Url::parse(href).is_ok_and(|url| url.scheme() == FILE_SCHEME)
     }
 
     // We normalize paths as a file can have many URLs. Also, percent-encoded
@@ -1694,6 +1756,53 @@ mod tests {
         assert_eq!(
             collect_metrics(&mut documents).await,
             (Metrics::new(2, 0), Metrics::new(0, 0))
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_invalid_html_content_with_base_element() {
+        let mut documents = validate_html_content(
+            StubHttpClient::new(
+                [
+                    build_stub_response(
+                        "https://foo.com/robots.txt",
+                        StatusCode::OK,
+                        Default::default(),
+                        Default::default(),
+                    ),
+                    build_stub_response(
+                        "https://foo.com",
+                        StatusCode::OK,
+                        HeaderMap::from_iter([(
+                            HeaderName::from_static("content-type"),
+                            HeaderValue::from_static("text/html"),
+                        )]),
+                        indoc! {r#"
+                            <html>
+                                <head>
+                                    <title>foo</title>
+                                    <base href="https://bar.com/">
+                                </head>
+                                <body>
+                                    <div foo="bar"></div>
+                                </body>
+                            </html>
+                        "#}
+                        .as_bytes()
+                        .to_vec(),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            "https://foo.com",
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            collect_errors(&mut documents).await,
+            ["invalid attributes: foo (not allowed)".into()].into()
         );
     }
 
@@ -2899,6 +3008,73 @@ mod tests {
             collect_results(&mut documents).await,
             [
                 ("https://foo.com/".into(), vec![Ok(())]),
+                ("https://foo.com/robots.txt".into(), vec![]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_base_element_with_file_scheme() {
+        let url = Url::parse("https://foo.com").unwrap();
+        let mut documents = WebValidator::new(
+            HttpClient::new(
+                StubHttpClient::new(
+                    [
+                        build_stub_response(
+                            "https://foo.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_stub_response(
+                            url.as_str(),
+                            StatusCode::OK,
+                            HeaderMap::from_iter([(
+                                HeaderName::from_static("content-type"),
+                                HeaderValue::from_static("text/html"),
+                            )]),
+                            r#"
+                                <base href="file:///foo/">
+                                <a href="bar.md"/>
+                            "#
+                            .as_bytes()
+                            .to_vec(),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                StubTimer::new(),
+                Box::new(MokaCache::new(0)),
+            ),
+            StubFileSystem::new([("/foo/bar.md".into(), StubEntry::File(vec![]))].into()),
+            DocumentParser::new(MokaCache::new(0)),
+        )
+        .validate(
+            &Config::new(
+                vec![url.clone()],
+                Default::default(),
+                [(
+                    url.host_str().unwrap_or_default().into(),
+                    [("".into(), SiteConfig::default().set_recursive(true).into())]
+                        .into_iter()
+                        .collect(),
+                )]
+                .into_iter()
+                .collect(),
+            )
+            .set_root_directory(Some("/foo".into())),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            collect_results(&mut documents).await,
+            [
+                (
+                    "https://foo.com/".into(),
+                    vec![Err("invalid scheme \"file\"".into())]
+                ),
                 ("https://foo.com/robots.txt".into(), vec![]),
             ]
         );
@@ -5255,6 +5431,36 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_ignored_fragment_for_data_svg_with_base_element() {
+            let mut documents = validate_with_site(
+                StubHttpClient::new(
+                    [
+                        build_stub_response(
+                            "https://foo.com/robots.txt",
+                            StatusCode::OK,
+                            Default::default(),
+                            Default::default(),
+                        ),
+                        build_page_response(
+                            r#"<base href="https://bar.com/"><a href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>#foo"/>"#,
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                "https://foo.com",
+                SiteConfig::default().set_ignored_fragments(vec![Regex::new("^(?:foo)$").unwrap()]),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_metrics(&mut documents).await,
+                (Metrics::new(3, 0), Metrics::new(1, 0))
+            );
+        }
+
+        #[tokio::test]
         async fn validate_missing_fragment_with_unmatched_pattern_for_data_svg() {
             let mut documents = validate_with_site(
                 StubHttpClient::new(
@@ -5446,9 +5652,10 @@ mod tests {
         }
     }
 
-    mod markdown {
+    mod file {
         use super::*;
         use crate::{
+            ValidationConfig,
             file_system::OsFileSystem,
             http_client::{BareResponse, HttpClientError},
         };
@@ -5460,15 +5667,25 @@ mod tests {
         use tokio::fs::{canonicalize, create_dir_all, write};
 
         const ROOT: &str = "file:///foo/README.md";
+        const HTML_ROOT: &str = "file:///foo/index.html";
+        const SVG_ROOT: &str = "file:///foo/bar.svg";
+        const CSS_ROOT: &str = "file:///foo/bar.css";
 
         async fn validate_files<T: Clone + Into<StubEntry>>(
+            files: &[(&str, T)],
+        ) -> Result<impl Stream<Item = Result<DocumentOutput, Error>> + use<T>, Error> {
+            validate_files_with_root(ROOT, files).await
+        }
+
+        async fn validate_files_with_root<T: Clone + Into<StubEntry>>(
+            root: &str,
             files: &[(&str, T)],
         ) -> Result<impl Stream<Item = Result<DocumentOutput, Error>> + use<T>, Error> {
             validate_files_with_config(
                 StubHttpClient::new(Default::default()),
                 files,
                 Config::new(
-                    vec![Url::parse(ROOT).unwrap()],
+                    vec![Url::parse(root).unwrap()],
                     Default::default(),
                     Default::default(),
                 )
@@ -5554,6 +5771,50 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_html_file() {
+            let mut documents =
+                validate_files_with_root(HTML_ROOT, &[("/foo/index.html", "<p>foo</p>")])
+                    .await
+                    .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(HTML_ROOT.into(), vec![])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_svg_file() {
+            let mut documents = validate_files_with_root(
+                SVG_ROOT,
+                &[(
+                    "/foo/bar.svg",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+                )],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(SVG_ROOT.into(), vec![])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_css_file() {
+            let mut documents =
+                validate_files_with_root(CSS_ROOT, &[("/foo/bar.css", "p { color: red; }")])
+                    .await
+                    .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(CSS_ROOT.into(), vec![])]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_link() {
             let mut documents =
                 validate_files(&[("/foo/README.md", "[bar](bar.md)"), ("/foo/bar.md", "")])
@@ -5565,6 +5826,90 @@ mod tests {
                 [
                     (ROOT.into(), vec![Ok(())]),
                     ("file:///foo/bar.md".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    ("/foo/index.html", r#"<a href="bar/baz.html"></a>"#),
+                    ("/foo/bar/baz.html", r#"<a href="../qux.md"></a>"#),
+                    ("/foo/qux.md", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/bar/baz.html".into(), vec![Ok(())]),
+                    (HTML_ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/qux.md".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_in_svg_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "![baz](bar/baz.svg)"),
+                (
+                    "/foo/bar/baz.svg",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="../qux.png"/></svg>"#,
+                ),
+                ("/foo/qux.png", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar/baz.svg".into(), vec![Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_in_css_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[baz](bar/baz.css)"),
+                ("/foo/bar/baz.css", "p { background: url(../qux.png); }"),
+                ("/foo/qux.png", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar/baz.css".into(), vec![Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_import() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.css)"),
+                ("/foo/bar.css", r#"@import "baz.css";"#),
+                ("/foo/baz.css", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar.css".into(), vec![Ok(())]),
+                    ("file:///foo/baz.css".into(), vec![]),
                 ]
             );
         }
@@ -5718,6 +6063,70 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_link_relative_to_root_directory_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    ("/foo/index.html", r#"<a href="bar/baz.html"></a>"#),
+                    ("/foo/bar/baz.html", r#"<a href="/qux.html"></a>"#),
+                    ("/foo/qux.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/bar/baz.html".into(), vec![Ok(())]),
+                    (HTML_ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/qux.html".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_relative_to_root_directory_in_svg_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "![baz](bar/baz.svg)"),
+                (
+                    "/foo/bar/baz.svg",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="/qux.png"/></svg>"#,
+                ),
+                ("/foo/qux.png", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar/baz.svg".into(), vec![Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_relative_to_root_directory_in_css_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[baz](bar/baz.css)"),
+                ("/foo/bar/baz.css", "p { background: url(/qux.png); }"),
+                ("/foo/qux.png", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar/baz.css".into(), vec![Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_links_without_root_directory() {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(Default::default()),
@@ -5773,6 +6182,27 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_link_to_directory_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<a href="bar"></a><a href="bar/"></a>"#,
+                    ),
+                    ("/foo/bar/index.html", r#"<a href="baz.html"></a>"#),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(HTML_ROOT.into(), vec![Ok(()), Ok(())])]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_link_to_directory_with_readme() {
             let mut documents = validate_files(&[
                 ("/foo/README.md", "[bar](bar) [bar](bar/)"),
@@ -5786,6 +6216,40 @@ mod tests {
                 [
                     (ROOT.into(), vec![Ok(()), Ok(())]),
                     ("file:///foo/bar/README.md".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_directory_with_readme_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<a href="bar"></a><a href="bar/#baz"></a>"#,
+                    ),
+                    (
+                        "/foo/bar/README.md",
+                        indoc! {"
+                            # Baz
+
+                            [qux](qux.md)
+                        "},
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        "file:///foo/bar/README.md".into(),
+                        vec![Err("file /foo/bar/qux.md not found".into())]
+                    ),
+                    (HTML_ROOT.into(), vec![Ok(()), Ok(())]),
                 ]
             );
         }
@@ -6076,7 +6540,45 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_to_non_markdown_file() {
+        async fn validate_symbolic_link_to_html_file_before_target() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.md) [baz](baz.html)".into()),
+                ("/foo/bar.md", StubEntry::SymbolicLink("baz.html".into())),
+                ("/foo/baz.html", "[qux](qux.md)".into()),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/baz.html".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_symbolic_link_to_html_file_after_target() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[baz](baz.html) [bar](bar.md)".into()),
+                ("/foo/bar.md", StubEntry::SymbolicLink("baz.html".into())),
+                ("/foo/baz.html", "[qux](qux.md)".into()),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/baz.html".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_text_file() {
             let mut documents = validate_files(&[
                 ("/foo/README.md", "[bar](bar.txt)"),
                 ("/foo/bar.txt", "[baz](baz.md)"),
@@ -6087,6 +6589,46 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [(ROOT.into(), vec![Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_text_file_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    ("/foo/index.html", r#"<a href="bar.txt"></a>"#),
+                    ("/foo/bar.txt", r#"<a href="baz.html"></a>"#),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(HTML_ROOT.into(), vec![Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_stylesheet_links_to_text_file_and_directory() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<link rel="stylesheet" href="bar.txt"><link rel="stylesheet" href="baz">"#,
+                    ),
+                    ("/foo/bar.txt", ""),
+                    ("/foo/baz/qux.css", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(HTML_ROOT.into(), vec![Ok(()), Ok(())])]
             );
         }
 
@@ -6106,6 +6648,93 @@ mod tests {
                     (ROOT.into(), vec![Ok(()), Ok(())]),
                     ("file:///foo/bar.markdown".into(), vec![]),
                     ("file:///foo/baz.MD".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_html_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.html) [baz](baz.htm)"),
+                ("/foo/bar.html", ""),
+                ("/foo/baz.htm", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/bar.html".into(), vec![]),
+                    ("file:///foo/baz.htm".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_svg_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "![bar](bar.svg)"),
+                (
+                    "/foo/bar.svg",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+                ),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar.svg".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_css_file() {
+            let mut documents =
+                validate_files(&[("/foo/README.md", "[bar](bar.css)"), ("/foo/bar.css", "")])
+                    .await
+                    .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar.css".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_links_with_uppercase_extensions() {
+            let mut documents = validate_files(&[
+                (
+                    "/foo/README.md",
+                    "[bar](bar.HTML) [baz](baz.HTM) [qux](qux.SVG) [quux](quux.CSS)",
+                ),
+                ("/foo/bar.HTML", r#"<a href="README.md"></a>"#),
+                ("/foo/baz.HTM", r#"<a href="README.md"></a>"#),
+                (
+                    "/foo/qux.SVG",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><a href="README.md"/></svg>"#,
+                ),
+                ("/foo/quux.CSS", "p { background: url(README.md); }"),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(()), Ok(()), Ok(())]),
+                    ("file:///foo/bar.HTML".into(), vec![Ok(())]),
+                    ("file:///foo/baz.HTM".into(), vec![Ok(())]),
+                    ("file:///foo/quux.CSS".into(), vec![Ok(())]),
+                    ("file:///foo/qux.SVG".into(), vec![Ok(())]),
                 ]
             );
         }
@@ -6158,6 +6787,113 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [(ROOT.into(), vec![Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_image_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<img src="bar.svg" srcset="baz.png 2x">"#,
+                    ),
+                    (
+                        "/foo/bar.svg",
+                        r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+                    ),
+                    ("/foo/baz.png", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/bar.svg".into(), vec![]),
+                    (HTML_ROOT.into(), vec![Ok(()), Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_stylesheet_link() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<link rel="stylesheet" href="bar.css">"#,
+                    ),
+                    ("/foo/bar.css", "p { background: url(baz.svg); }"),
+                    (
+                        "/foo/baz.svg",
+                        r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/bar.css".into(), vec![Ok(())]),
+                    ("file:///foo/baz.svg".into(), vec![]),
+                    (HTML_ROOT.into(), vec![Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_base_element() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<base href="bar/"><a href="baz.html"></a><a href="/qux.html"></a>"#,
+                    ),
+                    ("/foo/bar/baz.html", ""),
+                    ("/foo/qux.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/bar/baz.html".into(), vec![]),
+                    (HTML_ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/qux.html".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_base_element_relative_to_root_directory() {
+            let mut documents = validate_files_with_root(
+                "file:///foo/bar/index.html",
+                &[
+                    (
+                        "/foo/bar/index.html",
+                        r#"<base href="/"><a href="baz.html"></a>"#,
+                    ),
+                    ("/foo/baz.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/bar/index.html".into(), vec![Ok(())]),
+                    ("file:///foo/baz.html".into(), vec![]),
+                ]
             );
         }
 
@@ -6418,6 +7154,81 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_fragment_for_html_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.html#baz) [bar](bar.html#qux)"),
+                ("/foo/bar.html", r#"<p id="baz"></p><a name="qux"></a>"#),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/bar.html".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_fragment_with_non_ascii_characters_for_html_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.html#日本語)"),
+                ("/foo/bar.html", r#"<p id="日本語"></p>"#),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar.html".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_fragment_for_svg_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "![bar](bar.svg#baz)"),
+                (
+                    "/foo/bar.svg",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="baz"/></svg>"#,
+                ),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar.svg".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_fragment_for_css_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.css#baz)"),
+                ("/foo/bar.css", ""),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar.css".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_fragment_in_same_file() {
             let mut documents = validate_files(&[(
                 "/foo/README.md",
@@ -6433,6 +7244,24 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [(ROOT.into(), vec![Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_fragment_in_same_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[(
+                    "/foo/index.html",
+                    r##"<a href="#foo"></a><p id="foo"></p>"##,
+                )],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(HTML_ROOT.into(), vec![Ok(())])]
             );
         }
 
@@ -6490,6 +7319,34 @@ mod tests {
                 [
                     (ROOT.into(), vec![Ok(())]),
                     ("file:///foo/bar.md".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_ignored_fragment_for_html_file() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    ("/foo/README.md", "[bar](bar.html#baz)"),
+                    ("/foo/bar.html", ""),
+                ],
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    SiteConfig::default()
+                        .set_ignored_fragments(vec![Regex::new("^(?:baz)$").unwrap()])
+                        .into(),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar.html".into(), vec![]),
                 ]
             );
         }
@@ -6608,6 +7465,35 @@ mod tests {
                 [
                     (ROOT.into(), vec![Ok(())]),
                     ("file:///foo/bar.md".into(), vec![Ok(()), Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_circular_links_across_file_types() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<a href="README.md"></a><img src="bar.svg">"#,
+                    ),
+                    ("/foo/README.md", "[foo](index.html) ![bar](bar.svg)"),
+                    (
+                        "/foo/bar.svg",
+                        r#"<svg xmlns="http://www.w3.org/2000/svg"><a href="index.html"/></svg>"#,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(()), Ok(())]),
+                    ("file:///foo/bar.svg".into(), vec![Ok(())]),
+                    (HTML_ROOT.into(), vec![Ok(()), Ok(())]),
                 ]
             );
         }
@@ -6743,6 +7629,68 @@ mod tests {
             );
         }
 
+        #[tokio::test]
+        async fn validate_files_of_different_types_in_file_system() {
+            let directory = tempdir().unwrap();
+            let directory = canonicalize(directory.path()).await.unwrap();
+
+            create_dir_all(directory.join("bar")).await.unwrap();
+            write(
+                directory.join("index.html"),
+                r#"<link rel="stylesheet" href="bar/baz.css"><a href="/README.md#foo"></a>"#,
+            )
+            .await
+            .unwrap();
+            write(
+                directory.join("bar/baz.css"),
+                "p { background: url(qux.svg); }",
+            )
+            .await
+            .unwrap();
+            write(
+                directory.join("bar/qux.svg"),
+                r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+            )
+            .await
+            .unwrap();
+            write(directory.join("README.md"), "# Foo").await.unwrap();
+
+            let mut documents =
+                validate_root_in_file_system(&directory.join("index.html"), &directory)
+                    .await
+                    .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        Url::from_file_path(directory.join("README.md"))
+                            .unwrap()
+                            .into(),
+                        vec![]
+                    ),
+                    (
+                        Url::from_file_path(directory.join("bar/baz.css"))
+                            .unwrap()
+                            .into(),
+                        vec![Ok(())]
+                    ),
+                    (
+                        Url::from_file_path(directory.join("bar/qux.svg"))
+                            .unwrap()
+                            .into(),
+                        vec![]
+                    ),
+                    (
+                        Url::from_file_path(directory.join("index.html"))
+                            .unwrap()
+                            .into(),
+                        vec![Ok(()), Ok(())]
+                    ),
+                ]
+            );
+        }
+
         #[cfg(unix)]
         #[tokio::test]
         async fn validate_symbolic_link_to_ancestor_directory_in_file_system() {
@@ -6794,6 +7742,50 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_web_link_in_html_file() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(build_site_responses().into()),
+                &[("/foo/index.html", r#"<a href="https://bar.com"></a>"#)],
+                Config::new(
+                    vec![Url::parse(HTML_ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(HTML_ROOT.into(), vec![Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_base_element_with_web_url() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(build_site_responses().into()),
+                &[(
+                    "/foo/index.html",
+                    r#"<base href="https://bar.com/"><a href="./"></a><a href="/"></a>"#,
+                )],
+                Config::new(
+                    vec![Url::parse(HTML_ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                )
+                .set_root_directory(Some("/foo".into())),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(HTML_ROOT.into(), vec![Ok(()), Ok(())])]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_web_link_with_error() {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(
@@ -6833,7 +7825,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_remote_file() {
+        async fn validate_remote_markdown_file() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -6880,7 +7872,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_remote_file_with_uppercase_media_type_and_charset() {
+        async fn validate_remote_markdown_file_with_uppercase_media_type_and_charset() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -6927,7 +7919,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_links_in_remote_file() {
+        async fn validate_links_in_remote_markdown_file() {
             let url = Url::parse("https://bar.com/foo/bar.md").unwrap();
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(
@@ -6995,7 +7987,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_scheme_relative_link_in_remote_file() {
+        async fn validate_scheme_relative_link_in_remote_markdown_file() {
             let url = Url::parse("https://bar.com").unwrap();
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(
@@ -7055,7 +8047,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_fragment_for_remote_file() {
+        async fn validate_fragment_for_remote_markdown_file() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -7093,7 +8085,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_remote_file_not_belonging_to_roots() {
+        async fn validate_remote_markdown_file_not_belonging_to_roots() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -7146,7 +8138,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_with_file_scheme_in_remote_file() {
+        async fn validate_link_with_file_scheme_in_remote_markdown_file() {
             let url = Url::parse("https://bar.com").unwrap();
             let site = SiteConfig::default()
                 .set_scheme(SchemeConfig::new(["file".into(), "https".into()].into()));
@@ -7295,7 +8287,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_non_markdown_file() {
+        async fn validate_text_file() {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(Default::default()),
                 &[("/foo/bar.txt", "[baz](baz.md)")],
@@ -7567,6 +8559,290 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_missing_fragment_for_html_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.html#baz)"),
+                ("/foo/bar.html", r#"<p id="qux"></p>"#),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Err("element for #baz not found".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_heading_fragment_for_html_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar.html#baz)"),
+                ("/foo/bar.html", "<h1>Baz</h1>"),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Err("element for #baz not found".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_missing_fragment_for_svg_file() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "![bar](bar.svg#baz)"),
+                (
+                    "/foo/bar.svg",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="qux"/></svg>"#,
+                ),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Err("element for #baz not found".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_stylesheet_links_to_html_and_markdown_files() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<link rel="stylesheet" href="bar.html"><link rel="stylesheet" href="baz.md">"#,
+                    ),
+                    ("/foo/bar.html", ""),
+                    ("/foo/baz.md", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    HTML_ROOT.into(),
+                    vec![
+                        Err("content type expected text/css but got text/html".into()),
+                        Err("content type expected text/css but got text/markdown".into()),
+                    ]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_stylesheet_link_to_directory_with_readme() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    ("/foo/index.html", r#"<link rel="stylesheet" href="bar/">"#),
+                    ("/foo/bar/README.md", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    HTML_ROOT.into(),
+                    vec![Err(
+                        "content type expected text/css but got text/markdown".into()
+                    )]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_import_of_svg_file() {
+            let mut documents = validate_files_with_root(
+                CSS_ROOT,
+                &[
+                    ("/foo/bar.css", r#"@import "baz.svg";"#),
+                    (
+                        "/foo/baz.svg",
+                        r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    CSS_ROOT.into(),
+                    vec![Err(
+                        "content type expected text/css but got image/svg+xml".into()
+                    )]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_sitemap_link_to_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    ("/foo/index.html", r#"<link rel="sitemap" href="bar.html">"#),
+                    ("/foo/bar.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    HTML_ROOT.into(),
+                    vec![Err("content type expected */xml but got text/html".into())]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_stylesheet_symbolic_link_to_html_file_before_target() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<link rel="stylesheet" href="bar.css"><a href="baz.html"></a>"#.into(),
+                    ),
+                    ("/foo/bar.css", StubEntry::SymbolicLink("baz.html".into())),
+                    ("/foo/baz.html", "<p>foo</p>".into()),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/baz.html".into(), vec![]),
+                    (
+                        HTML_ROOT.into(),
+                        vec![
+                            Err("content type expected text/css but got text/html".into()),
+                            Ok(()),
+                        ]
+                    ),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_stylesheet_symbolic_link_to_html_file_after_target() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<a href="baz.html"></a><link rel="stylesheet" href="bar.css">"#.into(),
+                    ),
+                    ("/foo/bar.css", StubEntry::SymbolicLink("baz.html".into())),
+                    ("/foo/baz.html", "<p>foo</p>".into()),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/baz.html".into(), vec![]),
+                    (
+                        HTML_ROOT.into(),
+                        vec![
+                            Ok(()),
+                            Err("content type expected text/css but got text/html".into()),
+                        ]
+                    ),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_invalid_content_in_html_file() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[(
+                    "/foo/index.html",
+                    indoc! {r#"
+                        <html>
+                            <head>
+                                <title>foo</title>
+                            </head>
+                            <body>
+                                <div foo="bar"></div>
+                            </body>
+                        </html>
+                    "#},
+                )],
+                Config::new(
+                    vec![Url::parse(HTML_ROOT).unwrap()],
+                    SiteConfig::default()
+                        .set_validation(
+                            ValidationConfig::default().set_html(Some(MarkupConfig::default())),
+                        )
+                        .into(),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_errors(&mut documents).await,
+                ["invalid attributes: foo (not allowed)".into()].into()
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_invalid_content_in_svg_file() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[(
+                    "/foo/bar.svg",
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><circle foo="bar"/></svg>"#,
+                )],
+                Config::new(
+                    vec![Url::parse(SVG_ROOT).unwrap()],
+                    SiteConfig::default()
+                        .set_validation(
+                            ValidationConfig::default().set_svg(Some(MarkupConfig::default())),
+                        )
+                        .into(),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_errors(&mut documents).await,
+                ["invalid attributes: foo (not allowed)".into()].into()
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_invalid_content_in_css_file() {
+            let mut documents =
+                validate_files_with_root(CSS_ROOT, &[("/foo/bar.css", "@unknown-rule { x }")])
+                    .await
+                    .unwrap();
+
+            assert_eq!(
+                collect_errors(&mut documents).await,
+                ["invalid CSS: Unknown at rule: @unknown-rule at 1:14".into()].into()
+            );
+        }
+
+        #[tokio::test]
         async fn validate_link_outside_root_directory() {
             let mut documents = validate_files(&[
                 ("/foo/README.md", "[bar](../bar.md) [baz](/../baz.md)"),
@@ -7584,6 +8860,103 @@ mod tests {
                         Err("file /bar.md outside root directory".into()),
                         Err("file /baz.md outside root directory".into())
                     ]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_outside_root_directory_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<a href="../bar.html"></a><a href="/../baz.html"></a>"#,
+                    ),
+                    ("/bar.html", ""),
+                    ("/baz.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    HTML_ROOT.into(),
+                    vec![
+                        Err("file /bar.html outside root directory".into()),
+                        Err("file /baz.html outside root directory".into())
+                    ]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_outside_root_directory_in_svg_file() {
+            let mut documents = validate_files_with_root(
+                SVG_ROOT,
+                &[
+                    (
+                        "/foo/bar.svg",
+                        r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="../baz.png"/></svg>"#,
+                    ),
+                    ("/baz.png", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    SVG_ROOT.into(),
+                    vec![Err("file /baz.png outside root directory".into())]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_outside_root_directory_in_css_file() {
+            let mut documents = validate_files_with_root(
+                CSS_ROOT,
+                &[
+                    ("/foo/bar.css", "p { background: url(../baz.png); }"),
+                    ("/baz.png", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    CSS_ROOT.into(),
+                    vec![Err("file /baz.png outside root directory".into())]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_base_element_outside_root_directory() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<base href="../"><a href="bar.html"></a>"#,
+                    ),
+                    ("/bar.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    HTML_ROOT.into(),
+                    vec![Err("file /bar.html outside root directory".into())]
                 )]
             );
         }
@@ -7783,6 +9156,172 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [(ROOT.into(), vec![Err("invalid scheme \"file\"".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_with_file_scheme_in_html_file() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    ("/foo/index.html", r#"<a href="file:///foo/bar.html"></a>"#),
+                    ("/foo/bar.html", ""),
+                ],
+                Config::new(
+                    vec![Url::parse(HTML_ROOT).unwrap()],
+                    SiteConfig::default()
+                        .set_scheme(SchemeConfig::new(["file".into()].into()))
+                        .into(),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(
+                    HTML_ROOT.into(),
+                    vec![Err("invalid scheme \"file\"".into())]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_with_file_scheme_in_svg_file() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    (
+                        "/foo/bar.svg",
+                        r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="file:///foo/baz.png"/></svg>"#,
+                    ),
+                    ("/foo/baz.png", ""),
+                ],
+                Config::new(
+                    vec![Url::parse(SVG_ROOT).unwrap()],
+                    SiteConfig::default()
+                        .set_scheme(SchemeConfig::new(["file".into()].into()))
+                        .into(),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(SVG_ROOT.into(), vec![Err("invalid scheme \"file\"".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_with_file_scheme_in_css_file() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    (
+                        "/foo/bar.css",
+                        "p { background: url(file:///foo/baz.png); }",
+                    ),
+                    ("/foo/baz.png", ""),
+                ],
+                Config::new(
+                    vec![Url::parse(CSS_ROOT).unwrap()],
+                    SiteConfig::default()
+                        .set_scheme(SchemeConfig::new(["file".into()].into()))
+                        .into(),
+                    Default::default(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(CSS_ROOT.into(), vec![Err("invalid scheme \"file\"".into())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_base_element_with_file_scheme() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<base href="file:///foo/bar/"><a href="baz.html"></a>"#,
+                    ),
+                    ("/foo/baz.html", ""),
+                    ("/foo/bar/baz.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    ("file:///foo/baz.html".into(), vec![]),
+                    (
+                        HTML_ROOT.into(),
+                        vec![Err("invalid scheme \"file\"".into()), Ok(())]
+                    ),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_relative_link_in_data_svg_in_html_file() {
+            let mut documents = validate_files_with_root(
+                HTML_ROOT,
+                &[
+                    (
+                        "/foo/index.html",
+                        r#"<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><a href='bar.html'/></svg>">"#,
+                    ),
+                    ("/foo/bar.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><a href='bar.html'/></svg>".into(),
+                        vec![Err("relative URL with a cannot-be-a-base base".into())]
+                    ),
+                    (HTML_ROOT.into(), vec![Ok(())]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_relative_link_in_data_svg_in_css_file() {
+            let mut documents = validate_files_with_root(
+                CSS_ROOT,
+                &[
+                    (
+                        "/foo/bar.css",
+                        r#"p { background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><a href='baz.html'/></svg>"); }"#,
+                    ),
+                    ("/foo/baz.html", ""),
+                ],
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (
+                        "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><a href='baz.html'/></svg>".into(),
+                        vec![Err("relative URL with a cannot-be-a-base base".into())]
+                    ),
+                    (CSS_ROOT.into(), vec![Ok(())]),
+                ]
             );
         }
     }
