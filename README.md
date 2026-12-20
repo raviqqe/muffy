@@ -61,7 +61,7 @@ job:
     - uses: raviqqe/muffy@v0.5.0
 ```
 
-See [`action.yaml`](https://github.com/raviqqe/muffy/blob/main/action.yaml) for more details.
+The action verifies the provenance of its Docker image before running it. See [`action.yaml`](https://github.com/raviqqe/muffy/blob/main/action.yaml) for more details.
 
 ## References
 

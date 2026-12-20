@@ -102,12 +102,25 @@ jobs:
           password: ${{ secrets.DOCKER_TOKEN }}
           short-description: The static website validator
         if: github.ref == 'refs/heads/main'
+  docker_attestation:
+    needs: docker_release
+    permissions:
+      attestations: write
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ needs.docker_release.outputs.digest }}
+        if: github.ref == 'refs/heads/main'
   release:
     needs:
       - rust_release
       - goreleaser
       - docker_release
       - docker_hub_release
+      - docker_attestation
     if: always()
     runs-on: ubuntu-latest
     steps:

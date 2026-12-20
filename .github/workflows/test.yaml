@@ -105,6 +105,8 @@ jobs:
         with:
           tags: ghcr.io/raviqqe/muffy:${{ steps.version.outputs.version }}
       - uses: $/.
+        with:
+          image: ghcr.io/raviqqe/muffy:${{ steps.version.outputs.version }}
   test:
     needs:
       - build

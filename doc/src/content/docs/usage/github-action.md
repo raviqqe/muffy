@@ -3,7 +3,7 @@ title: GitHub Action
 description: How to run Muffy as a GitHub Action
 ---
 
-The [`raviqqe/muffy` action](https://github.com/raviqqe/muffy/blob/main/action.yaml) runs the `muffy check` command in a repository. It can check websites served on `localhost` as well as ones already deployed.
+The [`raviqqe/muffy` action](https://github.com/raviqqe/muffy/blob/main/action.yaml) runs the `muffy check` command in a repository. It can check websites served on `localhost` as well as ones already deployed. Before running the command, it verifies the provenance of its Docker image.
 
 ## Usage
 
@@ -21,10 +21,11 @@ jobs:
 
 ## Inputs
 
-| Name      | Description           | Default      |
-| --------- | --------------------- | ------------ |
-| `config`  | A configuration file. | `muffy.toml` |
-| `verbose` | Be verbose.           | `false`      |
+| Name      | Description                                 | Default                    |
+| --------- | ------------------------------------------- | -------------------------- |
+| `config`  | A configuration file.                       | `muffy.toml`               |
+| `image`   | A Docker image to run without verification. | The verified release image |
+| `verbose` | Be verbose.                                 | `false`                    |
 
 ## Caching
 
