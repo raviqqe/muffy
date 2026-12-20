@@ -41,9 +41,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: lycheeverse/lychee-action@v2.9.0
         with:
-          args: --verbose --no-progress --accept 200,429 *.md
+          submodules: true
+      - uses: $/.github/actions/setup
+      - uses: $/.github/actions/muffy-cache
+      - run: cargo run -- check muffy.markdown.toml
   lint:
     needs:
       - clippy
