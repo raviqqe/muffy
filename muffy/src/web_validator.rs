@@ -1,6 +1,10 @@
 mod context;
+mod utility;
 
-use self::context::Context;
+use self::{
+    context::Context,
+    utility::{collect_links, convert_file_path, convert_file_url, create_output_element},
+};
 use crate::{
     config::Config,
     document_output::DocumentOutput,
@@ -19,7 +23,7 @@ use crate::{
     sitemap,
 };
 use alloc::sync::Arc;
-use core::{iter, str, time::Duration};
+use core::{str, time::Duration};
 use data_url::DataUrl;
 use futures::{Stream, StreamExt, future::try_join_all};
 use http::{
@@ -32,7 +36,7 @@ use muffy_validation::MarkupError;
 use percent_encoding::percent_decode_str;
 use std::{
     collections::HashMap,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 use tokio::{spawn, sync::mpsc::channel, task::JoinHandle};
 use tokio_stream::wrappers::ReceiverStream;
@@ -384,7 +388,7 @@ impl WebValidator {
             return Ok(ItemOutput::new());
         }
 
-        let path = Self::convert_file_url(&url)?;
+        let path = convert_file_url(&url)?;
 
         if let Some(directory) = context.config().root_directory()
             && !self.is_in_root_directory(&path, directory).await?
@@ -400,7 +404,7 @@ impl WebValidator {
             && let Some(path) = self.find_readme(&path).await?
         {
             let mut url = url;
-            url.set_path(Self::convert_file_path(&path)?.path());
+            url.set_path(convert_file_path(&path)?.path());
 
             return Box::into_pin(Box::new(self.validate_file_link(
                 context,
@@ -430,7 +434,7 @@ impl WebValidator {
             return Ok(ItemOutput::new());
         };
         let response = Arc::new(Response::new(
-            Self::convert_file_path(&canonical_path)?,
+            convert_file_path(&canonical_path)?,
             StatusCode::OK,
             HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static(media_type))]),
             self.0.file_system.read(&canonical_path).await?,
@@ -632,16 +636,12 @@ impl WebValidator {
                     ));
                 }
             }
-            _ => links.extend(
-                Self::collect_links(&attributes)
-                    .into_iter()
-                    .map(|(name, links)| {
-                        (
-                            vec![(name, &attributes[name])],
-                            links.into_iter().map(|link| (link, None)).collect(),
-                        )
-                    }),
-            ),
+            _ => links.extend(collect_links(&attributes).into_iter().map(|(name, links)| {
+                (
+                    vec![(name, &attributes[name])],
+                    links.into_iter().map(|link| (link, None)).collect(),
+                )
+            })),
         }
 
         let validation_result =
@@ -678,7 +678,7 @@ impl WebValidator {
             None
         } else {
             Some((
-                Self::create_output_element(
+                create_output_element(
                     element,
                     &attributes,
                     links
@@ -716,11 +716,11 @@ impl WebValidator {
         let Node::Element(element) = node else { return };
 
         let attributes = HashMap::from_iter(element.attributes());
-        let links = Self::collect_links(&attributes);
+        let links = collect_links(&attributes);
 
         if !links.is_empty() {
             futures.push((
-                Self::create_output_element(
+                create_output_element(
                     element,
                     &attributes,
                     links.iter().map(|(name, _)| *name),
@@ -896,7 +896,7 @@ impl WebValidator {
 
         if !items.is_empty() {
             futures.push((
-                Self::create_output_element(
+                create_output_element(
                     element,
                     &attributes,
                     link_attributes.iter().copied(),
@@ -1091,55 +1091,6 @@ impl WebValidator {
             && Url::parse(href).is_ok_and(|url| url.scheme() == FILE_SCHEME)
     }
 
-    // We normalize paths as a file can have many URLs. Also, percent-encoded
-    // slashes can leave parent directories in converted paths.
-    fn convert_file_url(url: &Url) -> Result<PathBuf, ItemError> {
-        url.to_file_path()
-            .ok()
-            .filter(|path| {
-                !path
-                    .components()
-                    .any(|component| component == Component::ParentDir)
-            })
-            .map(|path| path.components().collect())
-            .ok_or_else(|| ItemError::FileNotFound(url.path().into()))
-    }
-
-    fn convert_file_path(path: &Path) -> Result<Url, ItemError> {
-        Url::from_file_path(path).map_err(|()| ItemError::FileNotFound(path.into()))
-    }
-
-    fn collect_links(attributes: &HashMap<&str, &str>) -> Vec<(&'static str, Vec<String>)> {
-        HREF_ATTRIBUTES
-            .iter()
-            .chain(&["src"])
-            .filter_map(|name| Some((*name, vec![attributes.get(name)?.to_string()])))
-            .chain(attributes.get("srcset").map(|value| {
-                (
-                    "srcset",
-                    Self::parse_srcset(value).map(Into::into).collect(),
-                )
-            }))
-            .collect()
-    }
-
-    fn parse_srcset(srcset: &str) -> impl Iterator<Item = &str> + '_ {
-        let mut rest = srcset;
-
-        iter::from_fn(move || {
-            rest = rest.trim_start_matches(|char: char| char.is_whitespace() || char == ',');
-
-            let url =
-                rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())].trim_end_matches(',');
-
-            rest = &rest[rest[url.len()..]
-                .find(',')
-                .map_or(rest.len(), |index| url.len() + index)..];
-
-            (!url.is_empty()).then_some(url)
-        })
-    }
-
     fn spawn_markup_errors(error: &MarkupError) -> Vec<JoinHandle<Result<ItemOutput, ItemError>>> {
         let mut items = vec![];
 
@@ -1207,40 +1158,6 @@ impl WebValidator {
         }
 
         items
-    }
-
-    fn create_output_element<'a>(
-        element: &document::Element,
-        attributes: &HashMap<&str, &str>,
-        link_attributes: impl IntoIterator<Item = &'a str>,
-        validation_result: &'a Result<(), MarkupError>,
-    ) -> Element {
-        Element::new(
-            element.name().into(),
-            link_attributes
-                .into_iter()
-                .chain(
-                    if let Err(MarkupError::InvalidElement {
-                        invalid_attributes, ..
-                    }) = validation_result
-                    {
-                        invalid_attributes
-                            .keys()
-                            .map(AsRef::as_ref)
-                            .collect::<Vec<_>>()
-                    } else {
-                        Default::default()
-                    },
-                )
-                .unique()
-                .filter_map(|name| {
-                    attributes
-                        .get(name)
-                        .map(|value| (name.to_string(), value.to_string()))
-                })
-                .sorted()
-                .collect(),
-        )
     }
 }
 
@@ -3078,70 +2995,6 @@ mod tests {
                 ("https://foo.com/robots.txt".into(), vec![]),
             ]
         );
-    }
-
-    mod srcset {
-        use super::*;
-        use pretty_assertions::assert_eq;
-
-        #[test]
-        fn parse_url() {
-            assert_eq!(
-                WebValidator::parse_srcset("/foo.png").collect::<Vec<_>>(),
-                ["/foo.png"]
-            );
-        }
-
-        #[test]
-        fn parse_url_with_descriptor() {
-            assert_eq!(
-                WebValidator::parse_srcset("/foo.png 2x").collect::<Vec<_>>(),
-                ["/foo.png"]
-            );
-        }
-
-        #[test]
-        fn parse_multiple_urls() {
-            assert_eq!(
-                WebValidator::parse_srcset("/foo.png, /bar.png 2x, /baz.png 800w")
-                    .collect::<Vec<_>>(),
-                ["/foo.png", "/bar.png", "/baz.png"]
-            );
-        }
-
-        #[test]
-        fn skip_empty_entry() {
-            assert_eq!(
-                WebValidator::parse_srcset("/foo.png,, /bar.png").collect::<Vec<_>>(),
-                ["/foo.png", "/bar.png"]
-            );
-        }
-
-        #[test]
-        fn skip_trailing_comma() {
-            assert_eq!(
-                WebValidator::parse_srcset("/foo.png,").collect::<Vec<_>>(),
-                ["/foo.png"]
-            );
-        }
-
-        #[test]
-        fn parse_data_url() {
-            assert_eq!(
-                WebValidator::parse_srcset("data:image/png;base64,abc 2x, /bar.png")
-                    .collect::<Vec<_>>(),
-                ["data:image/png;base64,abc", "/bar.png"]
-            );
-        }
-
-        #[test]
-        fn parse_urls_with_width_descriptors() {
-            assert_eq!(
-                WebValidator::parse_srcset("small.jpg 500w, medium.jpg 1000w, large.jpg 1500w")
-                    .collect::<Vec<_>>(),
-                ["small.jpg", "medium.jpg", "large.jpg"]
-            );
-        }
     }
 
     mod css {
