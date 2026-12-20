@@ -8,7 +8,7 @@
     "build": "node --run build:usage && astro build",
     "build:usage": "tools/usage.sh",
     "preview": "astro preview",
-    "lint": "biome ci",
+    "lint": "biome ci --error-on-warnings",
     "format": "biome format --write ."
   },
   "dependencies": {
