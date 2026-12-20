@@ -294,6 +294,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_directory_root() {
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let file = directory.join("muffy.toml");
+
+        create_dir_all(directory.join("foo")).await.unwrap();
+        write(
+            &file,
+            indoc! {r#"
+                [sites.foo]
+                roots = ["foo/"]
+            "#},
+        )
+        .await
+        .unwrap();
+
+        let config = compile_config(read_config(&file).await.unwrap()).unwrap();
+
+        assert_eq!(
+            config
+                .site(&Url::from_file_path(directory.join("foo/bar.md")).unwrap())
+                .id(),
+            Some(&"foo".into())
+        );
+        assert_eq!(
+            config
+                .site(&Url::from_file_path(directory.join("foo.md")).unwrap())
+                .id(),
+            None
+        );
+        assert_eq!(
+            config
+                .site(&Url::from_file_path(directory.join("foo-bar/baz.md")).unwrap())
+                .id(),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn detect_circular_extends() {
         let directory = tempdir().unwrap();
         let directory = directory.path();
