@@ -47,15 +47,11 @@ pub(crate) const FILE_SCHEME: &str = "file";
 const DATA_SCHEME: &str = "data";
 const DOCUMENT_SCHEMES: &[&str] = &[FILE_SCHEME, "http", "https"];
 const SVG_MEDIA_TYPE: &str = "image/svg+xml";
-const FILE_DOCUMENT_TYPES: &[(&[&str], DocumentType, &str)] = &[
-    (&["css"], DocumentType::Css, "text/css"),
-    (&["htm", "html"], DocumentType::Html, "text/html"),
-    (
-        markdown::EXTENSIONS,
-        DocumentType::Markdown,
-        markdown::MEDIA_TYPE,
-    ),
-    (&["svg"], DocumentType::Svg, SVG_MEDIA_TYPE),
+const FILE_MEDIA_TYPES: &[(&[&str], &str)] = &[
+    (&["css"], "text/css"),
+    (&["htm", "html"], "text/html"),
+    (markdown::EXTENSIONS, markdown::MEDIA_TYPE),
+    (&["svg"], SVG_MEDIA_TYPE),
 ];
 const PSEUDO_DOCUMENT_ELEMENT: &str = "#document";
 const FRAGMENT_ATTRIBUTES: &[&str] = &["id", "name", "xml:id"];
@@ -424,20 +420,15 @@ impl WebValidator {
         let Some(canonical_path) = self.0.file_system.canonicalize(&path).await? else {
             return Err(ItemError::FileNotFound(path));
         };
-        let Some(&(_, file_document_type, media_type)) =
-            canonical_path.extension().and_then(|extension| {
-                FILE_DOCUMENT_TYPES.iter().find(|(extensions, ..)| {
-                    extensions
-                        .iter()
-                        .any(|other| extension.eq_ignore_ascii_case(other))
-                })
+        let Some(&(_, media_type)) = canonical_path.extension().and_then(|extension| {
+            FILE_MEDIA_TYPES.iter().find(|(extensions, _)| {
+                extensions
+                    .iter()
+                    .any(|other| extension.eq_ignore_ascii_case(other))
             })
-        else {
+        }) else {
             return Ok(ItemOutput::new());
         };
-
-        Self::validate_media_type(media_type, document_type)?;
-
         let response = Arc::new(Response::new(
             Self::convert_file_path(&canonical_path)?,
             StatusCode::OK,
@@ -445,10 +436,13 @@ impl WebValidator {
             self.0.file_system.read(&canonical_path).await?,
             Duration::default(),
         ));
+        let Some(document_type) = Self::validate_document_type(&response, document_type)? else {
+            return Ok(ItemOutput::new());
+        };
 
         if let Some(fragment) = url.fragment()
             && matches!(
-                file_document_type,
+                document_type,
                 DocumentType::Html | DocumentType::Markdown | DocumentType::Svg
             )
             && !context
@@ -461,7 +455,7 @@ impl WebValidator {
             let fragment = percent_decode_str(fragment).decode_utf8_lossy();
 
             if !self
-                .has_fragment(&response, file_document_type, &fragment)
+                .has_fragment(&response, document_type, &fragment)
                 .await?
             {
                 return Err(ItemError::ElementNotFound(fragment.into()));
@@ -476,7 +470,7 @@ impl WebValidator {
                 async move {
                     let site = Arc::new(response.url().clone());
 
-                    self.validate_document(context, response, site, file_document_type)
+                    self.validate_document(context, response, site, document_type)
                         .await
                 }
             });
@@ -922,14 +916,6 @@ impl WebValidator {
         let Some(value) = response.media_type()? else {
             return Ok(document_type);
         };
-
-        Self::validate_media_type(value, document_type)
-    }
-
-    fn validate_media_type(
-        value: &str,
-        document_type: Option<DocumentType>,
-    ) -> Result<Option<DocumentType>, ItemError> {
         let media_type = value.to_ascii_lowercase();
 
         Ok(match document_type {
