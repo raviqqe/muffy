@@ -11,6 +11,7 @@ The static website validator.
 ## Features
 
 - Recursive link checking of all documents and stylesheets in websites
+- Link checking of local Markdown files in the same way as GitHub resolves links in repositories
 - Markup validation of HTML, SVG, and MathML documents
 - Checks of multiple websites with a single configuration file
 - Persistent response caching with configurable cache ages and [stale-while-revalidate](https://datatracker.ietf.org/doc/html/rfc5861#section-3) periods
@@ -43,6 +44,12 @@ muffy check
 
 ```sh
 muffy check-site https://example.com
+```
+
+### Check local Markdown files
+
+```sh
+muffy check-site README.md
 ```
 
 ### GitHub Action

@@ -12,7 +12,7 @@ use http::StatusCode;
 use muffy_css::CssError;
 use muffy_validation::MarkupError;
 use serde::{Serialize, Serializer};
-use std::io;
+use std::{io, path::PathBuf};
 use tokio::{sync::AcquireError, task::JoinError};
 use url::ParseError;
 
@@ -136,6 +136,10 @@ pub enum ItemError {
     DocumentParse(DocumentParseError),
     /// An element not found.
     ElementNotFound(String),
+    /// A file not found.
+    FileNotFound(PathBuf),
+    /// A file outside a root directory.
+    FileOutsideRootDirectory(PathBuf),
     /// An HTTP client error.
     HttpClient(HttpClientError),
     /// An error status code in an HTTP response.
@@ -156,6 +160,8 @@ pub enum ItemError {
     },
     /// An invalid scheme.
     InvalidScheme(String),
+    /// An I/O error.
+    Io(io::Error),
     /// A markup error.
     Markup(MarkupError),
     /// A sitemap parse error.
@@ -187,6 +193,12 @@ impl Display for ItemError {
             Self::ElementNotFound(name) => {
                 write!(formatter, "element for #{name} not found")
             }
+            Self::FileNotFound(path) => {
+                write!(formatter, "file {} not found", path.display())
+            }
+            Self::FileOutsideRootDirectory(path) => {
+                write!(formatter, "file {} outside root directory", path.display())
+            }
             Self::HttpClient(error) => write!(formatter, "{error}"),
             Self::HttpStatus(status) => write!(formatter, "invalid status {status}"),
             Self::InvalidNamespace { actual, expected } => {
@@ -203,6 +215,7 @@ impl Display for ItemError {
                 )
             }
             Self::InvalidScheme(scheme) => write!(formatter, "invalid scheme \"{scheme}\""),
+            Self::Io(error) => write!(formatter, "{error}"),
             Self::Markup(error) => write!(formatter, "{error}"),
             Self::Sitemap(error) => write!(formatter, "{error}"),
             Self::UrlParse(error) => write!(formatter, "{error}"),
@@ -239,6 +252,12 @@ impl From<DocumentParseError> for ItemError {
 impl From<HttpClientError> for ItemError {
     fn from(error: HttpClientError) -> Self {
         Self::HttpClient(error)
+    }
+}
+
+impl From<io::Error> for ItemError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
     }
 }
 
@@ -282,6 +301,30 @@ mod tests {
             format!("{}", ItemError::DataUrl(DataUrlError::NoComma)),
             "data url is missing comma delimiting attributes and body"
         );
+    }
+
+    #[test]
+    fn display_item_file_not_found_error() {
+        assert_eq!(
+            format!("{}", ItemError::FileNotFound("/foo/bar.md".into())),
+            "file /foo/bar.md not found"
+        );
+    }
+
+    #[test]
+    fn display_item_file_outside_root_directory_error() {
+        assert_eq!(
+            format!(
+                "{}",
+                ItemError::FileOutsideRootDirectory("/foo/bar.md".into())
+            ),
+            "file /foo/bar.md outside root directory"
+        );
+    }
+
+    #[test]
+    fn display_item_io_error() {
+        assert_eq!(format!("{}", ItemError::Io(io::Error::other("foo"))), "foo");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::{
     cache::{CacheError, LocalCache},
+    markdown,
     response::Response,
 };
 use alloc::sync::Arc;
@@ -37,8 +38,10 @@ impl DocumentParser {
             .get_with(
                 response.url().to_string(),
                 Box::new(async move {
-                    if Self::is_xml(&response) {
+                    if Self::has_media_type(&response, "image/svg+xml") {
                         xml::parse_bytes(response.body())
+                    } else if Self::has_media_type(&response, markdown::MEDIA_TYPE) {
+                        html::parse(&markdown::render(&String::from_utf8_lossy(response.body())))
                     } else {
                         html::parse_bytes(response.body())
                     }
@@ -49,12 +52,12 @@ impl DocumentParser {
             .await?
     }
 
-    fn is_xml(response: &Response) -> bool {
+    fn has_media_type(response: &Response, media_type: &str) -> bool {
         response
             .media_type()
             .ok()
             .flatten()
-            .is_some_and(|value| value.eq_ignore_ascii_case("image/svg+xml"))
+            .is_some_and(|value| value.eq_ignore_ascii_case(media_type))
     }
 }
 
@@ -87,7 +90,7 @@ mod tests {
     use crate::MemoryCache;
     use http::StatusCode;
     use indoc::indoc;
-    use muffy_document::document::Element;
+    use muffy_document::document::{Element, Node};
     use pretty_assertions::assert_eq;
     use url::Url;
 
@@ -193,6 +196,71 @@ mod tests {
                 Element::new("svg".into(), vec![], vec![])
                     .set_namespace(Some("http://www.w3.org/2000/svg".into()))
                     .into()
+            )])
+            .into()
+        );
+    }
+
+    #[tokio::test]
+    async fn parse_markdown_response() {
+        let parser = DocumentParser::new(MemoryCache::new(0));
+
+        assert_eq!(
+            parser
+                .parse(&Arc::new(Response::new(
+                    Url::parse("file:///foo.md").unwrap(),
+                    StatusCode::OK,
+                    http::HeaderMap::from_iter([(
+                        http::header::CONTENT_TYPE,
+                        http::HeaderValue::from_static("text/markdown"),
+                    )]),
+                    "[foo](bar.md)".as_bytes().to_vec(),
+                    Default::default(),
+                )))
+                .await
+                .unwrap(),
+            Document::new(vec![Arc::new(
+                Element::new(
+                    "html".into(),
+                    vec![],
+                    vec![
+                        Arc::new(
+                            Element::new("head".into(), vec![], vec![])
+                                .set_namespace(Some(XHTML_NAMESPACE.into()))
+                                .into()
+                        ),
+                        Arc::new(
+                            Element::new(
+                                "body".into(),
+                                vec![],
+                                vec![
+                                    Arc::new(
+                                        Element::new(
+                                            "p".into(),
+                                            vec![],
+                                            vec![Arc::new(
+                                                Element::new(
+                                                    "a".into(),
+                                                    vec![("href".into(), "bar.md".into())],
+                                                    vec![Arc::new(Node::Text("foo".into()))]
+                                                )
+                                                .set_namespace(Some(XHTML_NAMESPACE.into()))
+                                                .into()
+                                            )]
+                                        )
+                                        .set_namespace(Some(XHTML_NAMESPACE.into()))
+                                        .into()
+                                    ),
+                                    Arc::new(Node::Text("\n".into()))
+                                ]
+                            )
+                            .set_namespace(Some(XHTML_NAMESPACE.into()))
+                            .into()
+                        )
+                    ]
+                )
+                .set_namespace(Some(XHTML_NAMESPACE.into()))
+                .into()
             )])
             .into()
         );

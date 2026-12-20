@@ -6,7 +6,7 @@ use tokio::fs::{canonicalize, read_to_string};
 pub async fn read_config(path: &Path) -> Result<SerializableConfig, ConfigError> {
     let mut paths = vec![];
     let mut previous_path = canonicalize(path).await?;
-    let mut config = read_bare_config(path).await?;
+    let mut config = read_bare_config(&previous_path).await?;
 
     while let Some(path) = config.extend() {
         let path = canonicalize(
@@ -33,7 +33,9 @@ pub async fn read_config(path: &Path) -> Result<SerializableConfig, ConfigError>
 }
 
 async fn read_bare_config(path: &Path) -> Result<SerializableConfig, ConfigError> {
-    Ok(toml::from_str(&read_to_string(&path).await?)?)
+    toml::from_str::<SerializableConfig>(&read_to_string(&path).await?)?
+        .resolve_roots(path.parent().unwrap_or_else(|| Path::new(".")))
+        .await
 }
 
 #[cfg(test)]
@@ -41,9 +43,12 @@ mod tests {
     use super::{ConfigError, read_config};
     use crate::config::compile_config;
     use indoc::indoc;
+    use itertools::Itertools;
     use pretty_assertions::assert_eq;
     use tempfile::tempdir;
-    use tokio::fs::{create_dir_all, write};
+    #[cfg(unix)]
+    use tokio::fs::symlink;
+    use tokio::fs::{canonicalize, create_dir_all, write};
     use url::Url;
 
     #[tokio::test]
@@ -132,6 +137,160 @@ mod tests {
         let config = compile_config(read_config(&child_file).await.unwrap()).unwrap();
 
         assert_eq!(config.concurrency().global(), Some(5));
+    }
+
+    #[tokio::test]
+    async fn resolve_relative_roots() {
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let file = directory.join("muffy.toml");
+
+        write(
+            &file,
+            indoc! {r#"
+                [sites.default]
+                recurse = true
+                roots = ["README.md", "https://example.com/"]
+            "#},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            compile_config(read_config(&file).await.unwrap())
+                .unwrap()
+                .roots()
+                .map(Url::as_str)
+                .sorted()
+                .collect::<Vec<_>>(),
+            vec![
+                Url::from_file_path(directory.join("README.md"))
+                    .unwrap()
+                    .as_str(),
+                "https://example.com/"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_relative_roots_in_extended_file() {
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let base_file = directory.join("base.toml");
+        let sub_directory = directory.join("nested");
+        let child_file = sub_directory.join("child.toml");
+
+        create_dir_all(&sub_directory).await.unwrap();
+        write(
+            &base_file,
+            indoc! {r#"
+                [sites.foo]
+                recurse = true
+                roots = ["foo.md"]
+            "#},
+        )
+        .await
+        .unwrap();
+        write(
+            &child_file,
+            indoc! {r#"
+                extend = "../base.toml"
+
+                [sites.bar]
+                recurse = true
+                roots = ["bar.md", "../baz.md"]
+            "#},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            compile_config(read_config(&child_file).await.unwrap())
+                .unwrap()
+                .roots()
+                .map(Url::as_str)
+                .sorted()
+                .collect::<Vec<_>>(),
+            vec![
+                Url::from_file_path(directory.join("baz.md"))
+                    .unwrap()
+                    .as_str(),
+                Url::from_file_path(directory.join("foo.md"))
+                    .unwrap()
+                    .as_str(),
+                Url::from_file_path(sub_directory.join("bar.md"))
+                    .unwrap()
+                    .as_str(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_relative_roots_for_relative_file() {
+        let directory = tempdir().unwrap();
+        let file = directory.path().join("foo").join("..").join("muffy.toml");
+
+        create_dir_all(directory.path().join("foo")).await.unwrap();
+        write(
+            &file,
+            indoc! {r#"
+                [sites.default]
+                recurse = true
+                roots = ["README.md"]
+            "#},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            compile_config(read_config(&file).await.unwrap())
+                .unwrap()
+                .roots()
+                .map(Url::as_str)
+                .collect::<Vec<_>>(),
+            vec![
+                Url::from_file_path(
+                    canonicalize(directory.path())
+                        .await
+                        .unwrap()
+                        .join("README.md")
+                )
+                .unwrap()
+                .as_str()
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolve_root_with_symbolic_link() {
+        let directory = tempdir().unwrap();
+        let directory = canonicalize(directory.path()).await.unwrap();
+        let file = directory.join("muffy.toml");
+
+        create_dir_all(directory.join("foo")).await.unwrap();
+        write(directory.join("foo/README.md"), "").await.unwrap();
+        symlink("foo", directory.join("bar")).await.unwrap();
+        write(
+            &file,
+            indoc! {r#"
+                [sites.default]
+                recurse = true
+                roots = ["bar/README.md"]
+                ignored_fragments = ["baz"]
+            "#},
+        )
+        .await
+        .unwrap();
+
+        let config = compile_config(read_config(&file).await.unwrap()).unwrap();
+        let url = Url::from_file_path(directory.join("foo/README.md")).unwrap();
+
+        assert_eq!(
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
+            vec![url.as_str()]
+        );
+        assert_eq!(config.site(&url).ignored_fragments().len(), 1);
     }
 
     #[tokio::test]
