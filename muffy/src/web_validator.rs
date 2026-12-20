@@ -375,13 +375,15 @@ impl WebValidator {
         let Some(file_type) = self.0.file_system.file_type(&path).await? else {
             return Err(ItemError::FileNotFound(path));
         };
-        let (path, file_type) = if file_type == FileType::Directory
-            && let Some(path) = self.find_readme(&context, &path).await?
+
+        if file_type == FileType::Directory
+            && let Some(path) = self.find_readme(&path).await?
         {
-            (path, FileType::File)
-        } else {
-            (path, file_type)
-        };
+            let mut url = url;
+            url.set_path(Self::convert_file_path(&path)?.path());
+
+            return Box::into_pin(Box::new(self.validate_file_link(context, url))).await;
+        }
 
         if file_type != FileType::File
             || !path.extension().is_some_and(|extension| {
@@ -1010,23 +1012,13 @@ impl WebValidator {
     }
 
     // GitHub shows README files on pages of their directories.
-    async fn find_readme(
-        &self,
-        context: &Context,
-        directory: &Path,
-    ) -> Result<Option<PathBuf>, ItemError> {
+    async fn find_readme(&self, directory: &Path) -> Result<Option<PathBuf>, ItemError> {
         for path in markdown::README_FILES
             .iter()
             .map(|name| directory.join(name))
         {
             if self.0.file_system.file_type(&path).await? == Some(FileType::File) {
-                return if let Some(root_directory) = context.config().root_directory()
-                    && !self.is_in_root_directory(&path, root_directory).await?
-                {
-                    Err(ItemError::FileOutsideRootDirectory(path))
-                } else {
-                    Ok(Some(path))
-                };
+                return Ok(Some(path));
             }
         }
 
@@ -5847,6 +5839,25 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_link_to_directory_with_other_readme_and_readme_markdown() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar/)".into()),
+                ("/foo/bar/README.md", StubEntry::Other),
+                ("/foo/bar/README.markdown", "".into()),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/bar/README.markdown".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_links_to_directories_relative_to_root_directory() {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(Default::default()),
@@ -5868,7 +5879,7 @@ mod tests {
             assert_eq!(
                 collect_results(&mut documents).await,
                 [
-                    (ROOT.into(), vec![]),
+                    ("file:///foo/README.md".into(), vec![]),
                     ("file:///foo/bar.md".into(), vec![Ok(()), Ok(())]),
                     ("file:///foo/baz/README.md".into(), vec![]),
                 ]
@@ -6032,6 +6043,30 @@ mod tests {
                     (ROOT.into(), vec![Ok(())]),
                     ("file:///foo/baz/README.md".into(), vec![Ok(())]),
                     ("file:///foo/baz/qux.md".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_symbolic_link_to_readme_in_root_directory() {
+            let mut documents = validate_files(&[
+                ("/foo/README.md", "[bar](bar/)".into()),
+                (
+                    "/foo/bar/README.md",
+                    StubEntry::SymbolicLink("../baz.md".into()),
+                ),
+                ("/foo/baz.md", "[qux](qux.md)".into()),
+                ("/foo/qux.md", "".into()),
+            ])
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [
+                    (ROOT.into(), vec![Ok(())]),
+                    ("file:///foo/baz.md".into(), vec![Ok(())]),
+                    ("file:///foo/qux.md".into(), vec![]),
                 ]
             );
         }
@@ -6880,6 +6915,54 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn validate_ignored_link_to_directory_with_readme() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    ("/foo/README.md", "[bar](bar/)"),
+                    ("/foo/bar/README.md", "[baz](baz.md)"),
+                ],
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                )
+                .set_ignored_links(vec![Regex::new("bar/$").unwrap()]),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Ok(())])]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_directory_with_ignored_readme() {
+            let mut documents = validate_files_with_config(
+                StubHttpClient::new(Default::default()),
+                &[
+                    ("/foo/README.md", "[bar](bar) [bar](bar/#qux)"),
+                    ("/foo/bar/README.md", "[baz](baz.md)"),
+                ],
+                Config::new(
+                    vec![Url::parse(ROOT).unwrap()],
+                    Default::default(),
+                    Default::default(),
+                )
+                .set_ignored_links(vec![Regex::new("bar/README\\.md").unwrap()]),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                collect_results(&mut documents).await,
+                [(ROOT.into(), vec![Ok(()), Ok(())])]
+            );
+        }
+
+        #[tokio::test]
         async fn validate_non_markdown_file() {
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(Default::default()),
@@ -6922,8 +7005,7 @@ mod tests {
                     vec![Url::parse("file:///foo/").unwrap()],
                     Default::default(),
                     Default::default(),
-                )
-                .set_root_directory(Some("/foo".into())),
+                ),
             )
             .await
             .unwrap();
@@ -6976,6 +7058,31 @@ mod tests {
                 .await,
                 Err(Error::Item(ItemError::FileOutsideRootDirectory(path)))
                     if path == Path::new("/bar.md")
+            ));
+        }
+
+        #[tokio::test]
+        async fn validate_directory_with_readme_outside_root_directory() {
+            assert!(matches!(
+                validate_files_with_config(
+                    StubHttpClient::new(Default::default()),
+                    &[
+                        (
+                            "/foo/README.md",
+                            StubEntry::SymbolicLink("/bar/README.md".into())
+                        ),
+                        ("/bar/README.md", "".into()),
+                    ],
+                    Config::new(
+                        vec![Url::parse("file:///foo/").unwrap()],
+                        Default::default(),
+                        Default::default(),
+                    )
+                    .set_root_directory(Some("/foo".into())),
+                )
+                .await,
+                Err(Error::Item(ItemError::FileOutsideRootDirectory(path)))
+                    if path == Path::new("/foo/README.md")
             ));
         }
 
