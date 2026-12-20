@@ -7823,7 +7823,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_remote_file() {
+        async fn validate_remote_markdown_file() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -7870,7 +7870,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_remote_file_with_uppercase_media_type_and_charset() {
+        async fn validate_remote_markdown_file_with_uppercase_media_type_and_charset() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -7917,7 +7917,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_links_in_remote_file() {
+        async fn validate_links_in_remote_markdown_file() {
             let url = Url::parse("https://bar.com/foo/bar.md").unwrap();
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(
@@ -7985,7 +7985,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_scheme_relative_link_in_remote_file() {
+        async fn validate_scheme_relative_link_in_remote_markdown_file() {
             let url = Url::parse("https://bar.com").unwrap();
             let mut documents = validate_files_with_config(
                 StubHttpClient::new(
@@ -8045,7 +8045,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_fragment_for_remote_file() {
+        async fn validate_fragment_for_remote_markdown_file() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -8083,7 +8083,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_remote_file_not_belonging_to_roots() {
+        async fn validate_remote_markdown_file_not_belonging_to_roots() {
             let mut documents = validate(
                 StubHttpClient::new(
                     [
@@ -8136,7 +8136,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_link_with_file_scheme_in_remote_file() {
+        async fn validate_link_with_file_scheme_in_remote_markdown_file() {
             let url = Url::parse("https://bar.com").unwrap();
             let site = SiteConfig::default()
                 .set_scheme(SchemeConfig::new(["file".into(), "https".into()].into()));
