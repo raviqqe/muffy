@@ -33,7 +33,7 @@ runs:
         --mount type=bind,src=.,dst=/work
         --user $(id -u):$(id -g)
         --workdir /work
-        raviqqe/muffy:${{ steps.version.outputs.version }}
+        ghcr.io/raviqqe/muffy:${{ steps.version.outputs.version }}
         check
         ${{ inputs.verbose == 'true' && '--verbose' || '' }}
         ${{ inputs.config }}

@@ -103,7 +103,7 @@ jobs:
         run: tools/github/version.sh
       - uses: docker/build-push-action@v7.4.0
         with:
-          tags: raviqqe/muffy:${{ steps.version.outputs.version }}
+          tags: ghcr.io/raviqqe/muffy:${{ steps.version.outputs.version }}
       - uses: $/.
   test:
     needs:
