@@ -89,7 +89,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
       - run: >
           docker buildx imagetools create
-          $(jq -r '."tag-names"[] | "--tag=\(env.GITHUB_REPOSITORY):\(.)"' <<< "$META_JSON")
+          $(echo "$META_JSON" | jq -r '."tag-names"[] | "--tag=\(env.GITHUB_REPOSITORY):\(.)"')
           ghcr.io/$GITHUB_REPOSITORY@$DIGEST
         env:
           DIGEST: ${{ needs.docker_release.outputs.digest }}
