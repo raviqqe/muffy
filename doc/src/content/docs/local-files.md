@@ -3,7 +3,7 @@ title: Local files
 description: How to validate local files with Muffy
 ---
 
-The `roots` field of [a site](/muffy/configuration#site-options) also accepts paths of local files, which are relative to the configuration file that contains them. As with root URLs, Muffy validates those files only in sites with the `recurse` option enabled.
+The `roots` field of a [site](/muffy/configuration#site-options) also accepts paths of local files, which are relative to the configuration file that contains them. As with root URLs, Muffy validates those files only in sites with the `recurse` option enabled.
 
 ```toml
 [sites.documents]
