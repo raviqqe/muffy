@@ -23,11 +23,10 @@ runs:
       working-directory: ${{ github.action_path }}
     - id: image
       shell: sh
-      run: tools/github/image.sh
+      run: tools/github/image.sh ${{ steps.version.outputs.version }}
       working-directory: ${{ github.action_path }}
       env:
         GH_TOKEN: ${{ github.token }}
-        VERSION: ${{ steps.version.outputs.version }}
       if: inputs.image == ''
     - shell: sh
       run: mkdir -p ~/.cache/muffy

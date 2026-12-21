@@ -2,10 +2,11 @@
 
 set -e
 
+version=$1
 repository=raviqqe/muffy
 image=ghcr.io/$repository
-digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' $image:$VERSION)
-commit=$(gh api repos/$repository/commits/refs/tags/v$VERSION --jq .sha)
+digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' $image:$version)
+commit=$(gh api repos/$repository/commits/refs/tags/v$version --jq .sha)
 
 gh attestation verify oci://$image@$digest \
   --deny-self-hosted-runners \
