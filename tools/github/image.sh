@@ -2,6 +2,8 @@
 
 set -e
 
+[ $# -eq 1 ]
+
 version=$1
 repository=raviqqe/muffy
 image=ghcr.io/$repository
