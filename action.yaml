@@ -43,9 +43,7 @@ runs:
         --mount type=bind,src=.,dst=/work
         --user $(id -u):$(id -g)
         --workdir /work
-        "$IMAGE"
+        ${{ inputs.image || steps.image.outputs.image }}
         check
         ${{ inputs.verbose == 'true' && '--verbose' || '' }}
         ${{ inputs.config }}
-      env:
-        IMAGE: ${{ inputs.image || steps.image.outputs.image }}
