@@ -44,7 +44,7 @@ runs:
         --mount type=bind,src=.,dst=/work
         --user $(id -u):$(id -g)
         --workdir /work
-        $IMAGE
+        "$IMAGE"
         check
         ${{ inputs.verbose == 'true' && '--verbose' || '' }}
         ${{ inputs.config }}
