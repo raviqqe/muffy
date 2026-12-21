@@ -99,12 +99,12 @@ jobs:
         with:
           submodules: true
       - uses: $/.github/actions/setup
-      - id: version
-        run: tools/github/version.sh
       - uses: docker/build-push-action@v7.4.0
         with:
-          tags: ghcr.io/raviqqe/muffy:${{ steps.version.outputs.version }}
+          tags: muffy
       - uses: $/.
+        with:
+          image: muffy
   test:
     needs:
       - build

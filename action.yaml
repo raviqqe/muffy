@@ -7,6 +7,9 @@ inputs:
   config:
     description: A configuration file.
     required: false
+  image:
+    description: A Docker image to run without verification.
+    required: false
   verbose:
     description: Be verbose.
     required: false
@@ -15,17 +18,24 @@ runs:
   using: composite
   steps:
     - id: version
-      shell: bash
+      shell: sh
       run: tools/github/version.sh
       working-directory: ${{ github.action_path }}
-    - shell: bash
+    - id: image
+      shell: sh
+      run: tools/github/image.sh ${{ steps.version.outputs.version }}
+      working-directory: ${{ github.action_path }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+      if: inputs.image == ''
+    - shell: sh
       run: mkdir -p ~/.cache/muffy
     - uses: actions/cache@v6.1.0
       with:
         path: ~/.cache/muffy
         key: muffy-${{ steps.version.outputs.cache_version }}-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index || 0 }}-${{ github.run_id }}
         restore-keys: muffy-${{ steps.version.outputs.cache_version }}-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index || 0 }}-
-    - shell: bash
+    - shell: sh
       run: >
         docker run --network host
         --env XDG_CACHE_HOME=/cache
@@ -33,7 +43,7 @@ runs:
         --mount type=bind,src=.,dst=/work
         --user $(id -u):$(id -g)
         --workdir /work
-        ghcr.io/raviqqe/muffy:${{ steps.version.outputs.version }}
+        ${{ inputs.image || steps.image.outputs.image }}
         check
         ${{ inputs.verbose == 'true' && '--verbose' || '' }}
         ${{ inputs.config }}
