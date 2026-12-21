@@ -6,9 +6,9 @@ runs:
   using: composite
   steps:
     - id: version
-      shell: bash
+      shell: sh
       run: tools/github/version.sh
-    - shell: bash
+    - shell: sh
       run: mkdir -p ~/.cache/muffy
     - uses: actions/cache@v6.1.0
       with:

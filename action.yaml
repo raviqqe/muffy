@@ -18,25 +18,25 @@ runs:
   using: composite
   steps:
     - id: version
-      shell: bash
+      shell: sh
       run: tools/github/version.sh
       working-directory: ${{ github.action_path }}
     - id: image
-      shell: bash
+      shell: sh
       run: tools/github/image.sh
       working-directory: ${{ github.action_path }}
       env:
         GH_TOKEN: ${{ github.token }}
         VERSION: ${{ steps.version.outputs.version }}
       if: inputs.image == ''
-    - shell: bash
+    - shell: sh
       run: mkdir -p ~/.cache/muffy
     - uses: actions/cache@v6.1.0
       with:
         path: ~/.cache/muffy
         key: muffy-${{ steps.version.outputs.cache_version }}-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index || 0 }}-${{ github.run_id }}
         restore-keys: muffy-${{ steps.version.outputs.cache_version }}-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index || 0 }}-
-    - shell: bash
+    - shell: sh
       run: >
         docker run --network host
         --env XDG_CACHE_HOME=/cache
