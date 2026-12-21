@@ -57,27 +57,27 @@ Muffy crawls pages under the root URLs of sites with the `recurse` option enable
 
 Muffy also validates SVG images embedded as `data` URLs (e.g. `data:image/svg+xml,...`) in crawled pages. Such images inherit the options of the sites of documents that contain them.
 
-Muffy also validates Markdown pages served with the `text/markdown` media type. Unlike for [local Markdown files](#local-files), links in them resolve against their URLs, and fragments of links to them are not checked.
+Muffy also validates Markdown pages served with the `text/markdown` media type. Unlike for [local Markdown files](/muffy/local-files), links in them resolve against their URLs, and fragments of links to them are not checked.
 
 Muffy checks that fragments of link URLs (e.g. `#foo`) exist in target documents. The `ignored_fragments` option is a list of regular expressions that must match full fragments to skip such checks.
 
-| Name                | Description                                                      | Default             |
-| ------------------- | ---------------------------------------------------------------- | ------------------- |
-| `cache`             | [Cache options](#sitesnamecache)                                 |                     |
-| `concurrency`       | A maximum number of concurrent HTTP requests to a site.          | None                |
-| `extend`            | A name of another site to inherit options from.                  | None                |
-| `headers`           | A table of HTTP header names to values sent in requests.         | `{}`                |
-| `ignore`            | Whether to skip checking links that match root URLs of a site.   | `false`             |
-| `ignored_fragments` | Patterns of fragments of link URLs to ignore.                    | `[]`                |
-| `max_redirects`     | A maximum number of redirects to follow.                         | `16`                |
-| `rate_limit`        | [Rate limit options](#rate_limit) applied to requests to a site. | None                |
-| `recurse`           | Whether to crawl pages under root URLs recursively.              | `false`             |
-| `retry`             | [Retry options](#sitesnameretry)                                 |                     |
-| `roots`             | Root URLs or paths of local files of a site.                     | None                |
-| `schemes`           | URL schemes to accept.                                           | `["http", "https"]` |
-| `statuses`          | Response status codes to accept.                                 | `[200]`             |
-| `timeout`           | A [duration](#durations) of a request timeout.                   | `"30s"`             |
-| `validation`        | [Validation options](#sitesnamevalidation)                       |                     |
+| Name                | Description                                                        | Default             |
+| ------------------- | ------------------------------------------------------------------ | ------------------- |
+| `cache`             | [Cache options](#sitesnamecache)                                   |                     |
+| `concurrency`       | A maximum number of concurrent HTTP requests to a site.            | None                |
+| `extend`            | A name of another site to inherit options from.                    | None                |
+| `headers`           | A table of HTTP header names to values sent in requests.           | `{}`                |
+| `ignore`            | Whether to skip checking links that match root URLs of a site.     | `false`             |
+| `ignored_fragments` | Patterns of fragments of link URLs to ignore.                      | `[]`                |
+| `max_redirects`     | A maximum number of redirects to follow.                           | `16`                |
+| `rate_limit`        | [Rate limit options](#rate_limit) applied to requests to a site.   | None                |
+| `recurse`           | Whether to crawl pages under root URLs recursively.                | `false`             |
+| `retry`             | [Retry options](#sitesnameretry)                                   |                     |
+| `roots`             | Root URLs or paths of [local files](/muffy/local-files) of a site. | None                |
+| `schemes`           | URL schemes to accept.                                             | `["http", "https"]` |
+| `statuses`          | Response status codes to accept.                                   | `[200]`             |
+| `timeout`           | A [duration](#durations) of a request timeout.                     | `"30s"`             |
+| `validation`        | [Validation options](#sitesnamevalidation)                         |                     |
 
 ### `sites.<name>.cache`
 
@@ -115,50 +115,6 @@ The patterns are regular expressions that must match full element or attribute n
 | -------------------- | -------------------------------------- | ------- |
 | `ignored_attributes` | Patterns of attribute names to ignore. | `[]`    |
 | `ignored_elements`   | Patterns of element names to ignore.   | `[]`    |
-
-## Local files
-
-The `roots` field of a site also accepts paths of local files, which are relative to the configuration file that contains them. As with root URLs, Muffy validates those files only in sites with the `recurse` option enabled.
-
-```toml
-[sites.documents]
-roots = ["README.md"]
-recurse = true
-```
-
-Muffy validates local documents, which are regular files with the following extensions. The extensions are case-insensitive.
-
-| Type     | Extensions         |
-| -------- | ------------------ |
-| Markdown | `.md`, `.markdown` |
-| HTML     | `.html`, `.htm`    |
-| SVG      | `.svg`             |
-| CSS      | `.css`             |
-
-Muffy validates local HTML, SVG, and CSS files in the same way as ones on websites.
-
-If a link or a local root refers to a directory that contains a `README.md` or `README.markdown` file, Muffy treats it as referring to the file instead, as GitHub shows the file on the page of the directory. If the directory contains both, `README.md` takes precedence. For the other local files, such as directories without those files, Muffy checks only that they exist.
-
-Muffy resolves links in local documents as follows:
-
-- Relative links are relative to the files that contain them. In HTML files, `<base>` elements change the bases of relative links as on websites, and their `href` attributes are resolved in the same way as links. However, a `<base>` element with a `file` URL is an error and does not change the bases of relative links.
-- Links starting with `/` are relative to the root directory, which is the directory of the configuration file that `muffy check` starts from, not of the files it extends, or the current directory for the `muffy check-site` subcommand.
-
-These rules resolve links in Markdown files in the same way as GitHub does in repositories. To resolve links starting with `/` as GitHub does, put the configuration file in the root directory of a repository, or run `muffy check-site` there.
-
-Fragments of links to Markdown files must match anchors of headings, or `id` or `name` attributes of HTML elements in them. As on websites, fragments of links to HTML and SVG files must match `id`, `name`, or `xml:id` attributes of elements in them, and Muffy does not check fragments of links to CSS files.
-
-Muffy also validates local documents that local documents link to, recursively. It validates each file once at its real path, with symbolic links resolved, and determines its type from the extension of that path. As on websites, a link that expects a certain type of document, such as a link to a stylesheet, is an error if its target is a local document of another type. Links to files outside the root directory are errors, including ones through symbolic links. So are local roots outside it.
-
-Only relative links and links starting with `/` in local documents can refer to local files. Links with the `file` scheme are always errors in any document, including local documents.
-
-If local documents link to HTML, SVG, or CSS files that a build process generates, such as ones in a `dist` directory, Muffy validates those files too. To skip links to those files, add a site whose `roots` field contains the directory and whose `ignore` option is enabled.
-
-```toml
-[sites.build]
-roots = ["dist/"]
-ignore = true
-```
 
 ## Durations
 

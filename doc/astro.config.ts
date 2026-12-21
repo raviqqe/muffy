@@ -54,6 +54,10 @@ export default defineConfig({
           label: "Configuration",
           link: "/configuration",
         },
+        {
+          label: "Local files",
+          link: "/local-files",
+        },
       ],
       social: [
         {
