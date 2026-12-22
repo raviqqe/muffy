@@ -199,9 +199,12 @@ impl WebValidator {
 
         if context
             .config()
-            .get_site(response.url())
-            .or_else(|| context.config().get_site(&url))
+            .get_site(&url)
             .is_some_and(SiteConfig::recursive)
+            && context
+                .config()
+                .get_site(response.url())
+                .is_none_or(SiteConfig::recursive)
             && context.insert_document(response.url().to_string()).await
         {
             let handle = spawn({
@@ -3269,7 +3272,64 @@ mod tests {
                 .await,
                 [
                     ("https://foo.com/".into(), vec![Ok(())]),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_to_page_redirected_from_non_recursive_site() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response(
+                                "https://foo.com",
+                                r#"<a href="/bar"/><a href="/baz"/>"#,
+                            ),
+                            build_redirect_response("https://foo.com/bar", "/baz"),
+                            build_html_response("https://foo.com/baz", ""),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com",
+                    Default::default(),
+                    &[("/", true), ("/bar", false)],
+                )
+                .await,
+                [
+                    ("https://foo.com/".into(), vec![Ok(()), Ok(())]),
                     ("https://foo.com/baz".into(), vec![]),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_redirected_from_unknown_host() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response(
+                                "https://foo.com",
+                                r#"<a href="https://bar.com"/>"#,
+                            ),
+                            build_robots_response("https://bar.com/robots.txt"),
+                            build_redirect_response("https://bar.com", "https://foo.com/bar"),
+                            build_html_response("https://foo.com/bar", ""),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com",
+                    SiteConfig::default().set_max_redirects(1),
+                    &[("/", true)],
+                )
+                .await,
+                [
+                    ("https://foo.com/".into(), vec![Ok(())]),
                     ("https://foo.com/robots.txt".into(), vec![]),
                 ]
             );
