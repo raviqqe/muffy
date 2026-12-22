@@ -3276,7 +3276,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn validate_root_redirected_to_unconfigured_host() {
+        async fn validate_root_redirected_to_unknown_host() {
             assert_eq!(
                 validate(
                     StubHttpClient::new(
