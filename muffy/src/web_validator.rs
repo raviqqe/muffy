@@ -199,7 +199,8 @@ impl WebValidator {
 
         if context
             .config()
-            .get_site(&url)
+            .get_site(response.url())
+            .or_else(|| context.config().get_site(&url))
             .is_some_and(SiteConfig::recursive)
             && context.insert_document(response.url().to_string()).await
         {
@@ -3072,6 +3073,7 @@ mod tests {
     mod recursion {
         use super::*;
         use crate::http_client::{BareResponse, HttpClientError};
+        use http::header::LOCATION;
         use pretty_assertions::assert_eq;
 
         async fn validate(
@@ -3096,7 +3098,10 @@ mod tests {
                             .map(|&(path, recursive)| {
                                 (
                                     path.into(),
-                                    SiteConfig::default().set_recursive(recursive).into(),
+                                    SiteConfig::default()
+                                        .set_max_redirects(1)
+                                        .set_recursive(recursive)
+                                        .into(),
                                 )
                             })
                             .collect(),
@@ -3118,6 +3123,18 @@ mod tests {
                 StatusCode::OK,
                 HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("text/html"))]),
                 body.into(),
+            )
+        }
+
+        fn build_redirect_response(
+            url: &str,
+            location: &'static str,
+        ) -> (String, Result<BareResponse, HttpClientError>) {
+            build_stub_response(
+                url,
+                StatusCode::MOVED_PERMANENTLY,
+                HeaderMap::from_iter([(LOCATION, HeaderValue::from_static(location))]),
+                Default::default(),
             )
         }
 
@@ -3202,6 +3219,84 @@ mod tests {
                 [
                     ("https://foo.com/".into(), vec![Ok(())]),
                     ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_redirected_to_non_recursive_site() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response("https://foo.com", r#"<a href="/bar"/>"#),
+                            build_redirect_response("https://foo.com/bar", "/bar/"),
+                            build_html_response("https://foo.com/bar/", r#"<a href="/baz"/>"#),
+                            build_html_response("https://foo.com/baz", ""),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com",
+                    Default::default(),
+                    &[("/", true), ("/bar/", false)],
+                )
+                .await,
+                [
+                    ("https://foo.com/".into(), vec![Ok(())]),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_redirected_from_non_recursive_site() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response("https://foo.com", r#"<a href="/bar"/>"#),
+                            build_redirect_response("https://foo.com/bar", "/baz"),
+                            build_html_response("https://foo.com/baz", ""),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com",
+                    Default::default(),
+                    &[("/", true), ("/bar", false)],
+                )
+                .await,
+                [
+                    ("https://foo.com/".into(), vec![Ok(())]),
+                    ("https://foo.com/baz".into(), vec![]),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_root_redirected_to_unconfigured_host() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_redirect_response("https://foo.com", "https://www.foo.com"),
+                            build_robots_response("https://www.foo.com/robots.txt"),
+                            build_html_response("https://www.foo.com", r#"<a href="/bar"/>"#),
+                            build_html_response("https://www.foo.com/bar", r#"<a href="/baz"/>"#),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com",
+                    Default::default(),
+                    &[("/", true)],
+                )
+                .await,
+                [
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                    ("https://www.foo.com/".into(), vec![Ok(())]),
                 ]
             );
         }
