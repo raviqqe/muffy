@@ -1238,13 +1238,10 @@ mod tests {
     use super::*;
     use crate::{
         GlobalCache, MemoryCache, Metrics, MokaCache, SchemeConfig,
-        config::{CacheConfig, MarkupConfig},
+        config::{CacheConfig, Config, MarkupConfig, SiteConfig},
         document_parser::DocumentParser,
         file_system::{StubEntry, StubFileSystem},
-        http_client::{
-            BareHttpClient, BareResponse, HttpClientError, StubHttpClient, StubSequenceHttpClient,
-            build_stub_response,
-        },
+        http_client::{BareHttpClient, StubHttpClient, build_stub_response},
         timer::StubTimer,
     };
     use alloc::collections::BTreeSet;
@@ -3074,6 +3071,7 @@ mod tests {
 
     mod recursion {
         use super::*;
+        use crate::http_client::{BareResponse, HttpClientError};
         use pretty_assertions::assert_eq;
 
         async fn validate(
@@ -3131,11 +3129,15 @@ mod tests {
         async fn validate_non_recursive_site_in_recursive_site() {
             assert_eq!(
                 validate(
-                    StubSequenceHttpClient::new(vec![
-                        build_robots_response("https://foo.com/robots.txt"),
-                        build_html_response("https://foo.com", r#"<a href="/bar"/>"#),
-                        build_html_response("https://foo.com/bar", r#"<a href="/baz"/>"#),
-                    ]),
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response("https://foo.com", r#"<a href="/bar"/>"#),
+                            build_html_response("https://foo.com/bar", r#"<a href="/baz"/>"#),
+                            build_html_response("https://foo.com/baz", ""),
+                        ]
+                        .into(),
+                    ),
                     "https://foo.com",
                     Default::default(),
                     &[("/", true), ("/bar", false)],
