@@ -2,7 +2,7 @@ mod context;
 
 use self::context::Context;
 use crate::{
-    config::Config,
+    config::{Config, SiteConfig},
     document_output::DocumentOutput,
     document_parser::DocumentParser,
     document_type::DocumentType,
@@ -197,21 +197,10 @@ impl WebValidator {
             return Err(ItemError::ElementNotFound(fragment.into()));
         }
 
-        if url
-            .host_str()
-            .map(|host| {
-                context
-                    .config()
-                    .sites()
-                    .get(host)
-                    .map(|sites| {
-                        sites.iter().any(|(path, config)| {
-                            url.path().starts_with(path) && config.recursive()
-                        })
-                    })
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default()
+        if context
+            .config()
+            .get_site(&url)
+            .is_some_and(SiteConfig::recursive)
             && context.insert_document(response.url().to_string()).await
         {
             let handle = spawn({
@@ -1249,10 +1238,13 @@ mod tests {
     use super::*;
     use crate::{
         GlobalCache, MemoryCache, Metrics, MokaCache, SchemeConfig,
-        config::{CacheConfig, Config, MarkupConfig, SiteConfig},
+        config::{CacheConfig, MarkupConfig},
         document_parser::DocumentParser,
         file_system::{StubEntry, StubFileSystem},
-        http_client::{BareHttpClient, StubHttpClient, build_stub_response},
+        http_client::{
+            BareHttpClient, BareResponse, HttpClientError, StubHttpClient, StubSequenceHttpClient,
+            build_stub_response,
+        },
         timer::StubTimer,
     };
     use alloc::collections::BTreeSet;
@@ -3078,6 +3070,178 @@ mod tests {
                 ("https://foo.com/robots.txt".into(), vec![]),
             ]
         );
+    }
+
+    mod recursion {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        async fn validate(
+            client: impl BareHttpClient + 'static,
+            root: &str,
+            default: SiteConfig,
+            sites: &[(&str, bool)],
+        ) -> Vec<(String, Vec<Result<(), String>>)> {
+            collect_results(
+                &mut WebValidator::new(
+                    HttpClient::new(client, StubTimer::new(), Box::new(MokaCache::new(0))),
+                    StubFileSystem::new(Default::default()),
+                    DocumentParser::new(MokaCache::new(0)),
+                )
+                .validate(&Config::new(
+                    vec![Url::parse(root).unwrap()],
+                    default.into(),
+                    [(
+                        "foo.com".into(),
+                        sites
+                            .iter()
+                            .map(|&(path, recursive)| {
+                                (
+                                    path.into(),
+                                    SiteConfig::default().set_recursive(recursive).into(),
+                                )
+                            })
+                            .collect(),
+                    )]
+                    .into(),
+                ))
+                .await
+                .unwrap(),
+            )
+            .await
+        }
+
+        fn build_html_response(
+            url: &str,
+            body: &str,
+        ) -> (String, Result<BareResponse, HttpClientError>) {
+            build_stub_response(
+                url,
+                StatusCode::OK,
+                HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("text/html"))]),
+                body.into(),
+            )
+        }
+
+        fn build_robots_response(url: &str) -> (String, Result<BareResponse, HttpClientError>) {
+            build_stub_response(url, StatusCode::OK, Default::default(), Default::default())
+        }
+
+        #[tokio::test]
+        async fn validate_non_recursive_site_in_recursive_site() {
+            assert_eq!(
+                validate(
+                    StubSequenceHttpClient::new(vec![
+                        build_robots_response("https://foo.com/robots.txt"),
+                        build_html_response("https://foo.com", r#"<a href="/bar"/>"#),
+                        build_html_response("https://foo.com/bar", r#"<a href="/baz"/>"#),
+                    ]),
+                    "https://foo.com",
+                    Default::default(),
+                    &[("/", true), ("/bar", false)],
+                )
+                .await,
+                [
+                    ("https://foo.com/".into(), vec![Ok(())]),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_recursive_site_in_non_recursive_site() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response(
+                                "https://foo.com/bar",
+                                r#"<a href="/"/><a href="/bar/baz"/>"#,
+                            ),
+                            build_html_response("https://foo.com/bar/baz", ""),
+                            build_html_response("https://foo.com", r#"<a href="/qux"/>"#),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com/bar",
+                    Default::default(),
+                    &[("/", false), ("/bar", true)],
+                )
+                .await,
+                [
+                    ("https://foo.com/bar".into(), vec![Ok(()), Ok(())]),
+                    ("https://foo.com/bar/baz".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn validate_link_with_recursive_default_site() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response(
+                                "https://foo.com",
+                                r#"<a href="https://bar.com"/>"#,
+                            ),
+                            build_robots_response("https://bar.com/robots.txt"),
+                            build_html_response("https://bar.com", r#"<a href="/baz"/>"#),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com",
+                    SiteConfig::default().set_recursive(true),
+                    &[("/", true)],
+                )
+                .await,
+                [
+                    ("https://foo.com/".into(), vec![Ok(())]),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn report_broken_links_to_non_recursive_site() {
+            assert_eq!(
+                validate(
+                    StubHttpClient::new(
+                        [
+                            build_robots_response("https://foo.com/robots.txt"),
+                            build_html_response(
+                                "https://foo.com",
+                                r##"<a href="/bar#baz"/><a href="/bar/qux"/>"##,
+                            ),
+                            build_html_response("https://foo.com/bar", ""),
+                            build_stub_response(
+                                "https://foo.com/bar/qux",
+                                StatusCode::NOT_FOUND,
+                                Default::default(),
+                                Default::default(),
+                            ),
+                        ]
+                        .into(),
+                    ),
+                    "https://foo.com",
+                    Default::default(),
+                    &[("/", true), ("/bar", false)],
+                )
+                .await,
+                [
+                    (
+                        "https://foo.com/".into(),
+                        vec![
+                            Err(ItemError::ElementNotFound("baz".into()).to_string()),
+                            Err(ItemError::HttpStatus(StatusCode::NOT_FOUND).to_string()),
+                        ],
+                    ),
+                    ("https://foo.com/robots.txt".into(), vec![]),
+                ]
+            );
+        }
     }
 
     mod srcset {

@@ -182,7 +182,7 @@ impl Config {
         self
     }
 
-    fn get_site(&self, url: &Url) -> Option<&SiteConfig> {
+    pub(crate) fn get_site(&self, url: &Url) -> Option<&SiteConfig> {
         self.sites()
             .get(url.host_str().unwrap_or_default())?
             .iter()

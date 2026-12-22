@@ -53,7 +53,7 @@ A rate limit allows only a given number of requests in each time window. Both fi
 
 The `sites` field is a table of site options under arbitrary site names. A site is a set of URLs specified by its `roots` field; its options apply to every URL under one of the root URLs. A site without the `roots` field is the default site whose options apply to all URLs that belong to no other site, and only one such site can exist. A site with an empty `roots` field never matches any URL and works only as a parent of other sites.
 
-Muffy crawls pages under the root URLs of sites with the `recurse` option enabled and checks links on them. A site inherits options it leaves unset from another site specified by its `extend` field.
+Muffy crawls pages under the root URLs of sites with the `recurse` option enabled and checks links on them. If root URLs of multiple sites match a page, the options of the most specific site apply, including `recurse`. For example, Muffy checks links to pages of a non-recursive site nested under a recursive one but does not crawl those pages. A site inherits options it leaves unset from another site specified by its `extend` field.
 
 Muffy also validates SVG images embedded as `data` URLs (e.g. `data:image/svg+xml,...`) in crawled pages. Such images inherit the options of the sites of documents that contain them.
 

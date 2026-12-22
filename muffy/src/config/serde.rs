@@ -422,7 +422,6 @@ pub fn compile_config(config: SerializableConfig) -> Result<super::Config, Confi
         .map(|(name, site)| (name.as_str(), site))
         .collect::<HashMap<_, _>>();
 
-    let mut recursion = HashMap::<&str, _>::default();
     let mut configs = HashMap::<&str, Arc<_>>::default();
 
     for name in names {
@@ -430,15 +429,6 @@ pub fn compile_config(config: SerializableConfig) -> Result<super::Config, Confi
             continue;
         };
 
-        recursion.insert(
-            name,
-            site.recurse == Some(true)
-                || site
-                    .extend
-                    .as_ref()
-                    .map(|name| recursion[name.as_str()])
-                    .unwrap_or_default(),
-        );
         configs.insert(
             name,
             compile_site_config(
@@ -457,7 +447,7 @@ pub fn compile_config(config: SerializableConfig) -> Result<super::Config, Confi
     Ok(super::Config::new(
         included_sites
             .keys()
-            .filter(|name| recursion[**name])
+            .filter(|name| configs[**name].recursive())
             .flat_map(|name| &roots[name])
             .cloned()
             .collect(),
@@ -615,7 +605,7 @@ fn compile_site_config(
         } else {
             parent.retry().clone()
         })
-        .set_recursive(site.recurse == Some(true))
+        .set_recursive(site.recurse.unwrap_or(parent.recursive()))
         .set_validation(
             super::ValidationConfig::default()
                 .set_html(compile_markup_config(
@@ -954,6 +944,65 @@ mod tests {
                 .map(Regex::as_str)
                 .collect::<Vec<_>>(),
             ["^(?:line-.*)$"]
+        );
+    }
+
+    #[test]
+    fn compile_recursion_with_extend() {
+        let config = compile_config(SerializableConfig {
+            sites: [
+                (
+                    "base".to_owned(),
+                    SiteConfig {
+                        recurse: Some(true),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "foo".to_owned(),
+                    SiteConfig {
+                        extend: Some("base".to_owned()),
+                        roots: Some(["https://foo.com/".to_owned()].into()),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "bar".to_owned(),
+                    SiteConfig {
+                        extend: Some("base".to_owned()),
+                        recurse: Some(false),
+                        roots: Some(["https://foo.com/bar".to_owned()].into()),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "baz".to_owned(),
+                    SiteConfig {
+                        extend: Some("bar".to_owned()),
+                        roots: Some(["https://foo.com/baz".to_owned()].into()),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            config.roots().map(Url::as_str).collect::<Vec<_>>(),
+            ["https://foo.com/"]
+        );
+        assert_eq!(
+            config
+                .sites()
+                .get("foo.com")
+                .unwrap()
+                .iter()
+                .map(|(path, site)| (path.as_str(), site.recursive()))
+                .sorted()
+                .collect::<Vec<_>>(),
+            [("/", true), ("/bar", false), ("/baz", false)]
         );
     }
 
