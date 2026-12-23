@@ -37,7 +37,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: doc/dist
-  pages:
+  web_deploy:
     needs: web_build
     if: github.ref == 'refs/heads/main'
     permissions:
@@ -77,7 +77,7 @@ jobs:
     needs:
       - rust_build
       - web_build
-      - pages
+      - web_deploy
       - web_lint
       - web_test
     if: always()
